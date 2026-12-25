@@ -1,0 +1,34 @@
+name: Notices (NWS, USCG, Federal Register)
+# Hourly: collect notices for paddlers and publish notices.json to the notices-data branch.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 * * * *"
+  push:
+    branches: [main]
+    paths: [tools/notices/**, .github/workflows/notices.yml]
+permissions:
+  contents: write
+concurrency:
+  group: notices-data
+  cancel-in-progress: true
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python tools/notices/collect.py
+      - name: Publish to the notices-data branch (single commit, no history)
+        if: hashFiles('out/notices.json') != ''
+        run: |
+          mkdir pub && cp out/notices.json pub/
+          cd pub
+          git init -q -b notices-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -q -m "Notices $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" notices-data

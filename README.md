@@ -1,0 +1,22 @@
+# My Water Trails data
+
+Scheduled jobs that prepare public NOAA and NWS data for the My Water Trails app. Each job publishes its file to its own
+branch (one commit, no history); the app reads those files. No keys or private data are kept here.
+
+| Job | Workflow | Schedule | Publishes |
+| --- | --- | --- | --- |
+| Harbor currents, NOAA NYOFS model surface currents | `model-data.yml` | 4 times a day | `model-data/nyofs.json` |
+| Notices: NWS marine alerts, USCG notices, Federal Register Coast Guard zones | `notices.yml` | hourly | `notices-data/notices.json` |
+| Hourly rain, NOAA National Blend of Models (hourly amount and chance per launch, 36 hours) | `nbm-data.yml` | checks every 10 minutes | `nbm-data/nbm.json` |
+| Rain now, NOAA MRMS radar rain rate per launch (AWS Lambda, us-east-2) | deploy workflow added once the `aws` environment is set up | every 2 minutes in AWS | see `aws/mrms-rain/README.md` |
+
+The launch list comes from the app repository (`src/data/places.json` in `my-water-trails`), via `tools/get_places.sh`.
+
+Deploys to AWS use GitHub's short-lived sign-in (OIDC) with the role in the repository variable `AWS_DEPLOY_ROLE_ARN`,
+and wait for the required reviewer on the `aws` environment.
+
+Data: NOAA and NWS public data. Not for navigation.
+
+## How changes are made
+
+`main` holds the jobs. Each change is made on one short-lived branch, reviewed, merged into `main`, then deleted.
