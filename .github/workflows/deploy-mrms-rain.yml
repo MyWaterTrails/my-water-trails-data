@@ -1,0 +1,81 @@
+# Deploy the rain-now job (aws/mrms-rain) to AWS.
+# Runs on a push to main that changes the job's code, or by hand from the Actions tab.
+# Either way it waits for the required reviewer on the "aws" environment
+# before it signs in to AWS, so nothing deploys without approval.
+# No stored keys: GitHub signs in with a short-lived token (OIDC) and the
+# role in the repository variable AWS_DEPLOY_ROLE_ARN.
+name: Deploy rain-now job
+
+on:
+  push:
+    branches: [main]
+    paths: [aws/mrms-rain/**]
+  workflow_dispatch:
+    inputs:
+      trigger:
+        description: "How the job runs: sns (NOAA new-file notice) or schedule (every 2 minutes)"
+        type: choice
+        options: [sns, schedule]
+        default: sns
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-mrms-rain
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet pillow==13.0.0
+      - run: python tests/mrms_rain_test.py
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-24.04
+    environment: aws
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-2
+      STACK: mwt-mrms-rain
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build the code package
+        run: |
+          tools/get_places.sh "$RUNNER_TEMP/places.json"
+          aws/mrms-rain/build_package.sh "$RUNNER_TEMP/mrms-rain.zip" "$RUNNER_TEMP/places.json"
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+          role-session-name: mwt-deploy-mrms-rain
+      - name: Upload the package
+        run: |
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          echo "CODE_BUCKET=mwt-artifacts-$account" >> "$GITHUB_ENV"
+          echo "CODE_KEY=mrms-rain/$GITHUB_SHA.zip" >> "$GITHUB_ENV"
+          aws s3 cp "$RUNNER_TEMP/mrms-rain.zip" "s3://mwt-artifacts-$account/mrms-rain/$GITHUB_SHA.zip" --only-show-errors
+      - name: Deploy the stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK" \
+            --template-file aws/mrms-rain/template.yaml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides CodeBucket="$CODE_BUCKET" CodeKey="$CODE_KEY" Trigger="${{ inputs.trigger || 'sns' }}"
+      - name: Run once and show the result
+        run: |
+          aws lambda invoke --function-name mwt-mrms-rain --payload '{}' --cli-binary-format raw-in-base64-out "$RUNNER_TEMP/out.json" > /dev/null
+          cat "$RUNNER_TEMP/out.json"; echo
+          grep -q '"written": true\|"skipped": true' "$RUNNER_TEMP/out.json"
