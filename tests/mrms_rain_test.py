@@ -81,7 +81,7 @@ try:
 except OSError:
     check('a missing rate file is an error', True)
 
-# 3. The Lambda handler, with a fake S3
+# 3. The Lambda handler, with a fake R2 and a fake Parameter Store
 store = {}
 class NoSuchKey(Exception): pass
 class FakeS3:
@@ -91,7 +91,15 @@ class FakeS3:
         return {'Body': io.BytesIO(store[(Bucket, Key)])}
     def put_object(self, Bucket, Key, Body, **kw):
         store[(Bucket, Key)] = Body; store['meta'] = kw
-sys.modules['boto3'] = types.SimpleNamespace(client=lambda name: FakeS3())
+made = []
+class FakeSSM:
+    def get_parameters(self, Names, WithDecryption):
+        assert WithDecryption
+        return {'Parameters': [{'Name': n, 'Value': 'test'} for n in Names]}
+def fake_client(name, **kw):
+    made.append((name, kw))
+    return FakeSSM() if name == 'ssm' else FakeS3()
+sys.modules['boto3'] = types.SimpleNamespace(client=fake_client)
 os.environ['OUTPUT_BUCKET'] = 'mwt-rain-now-test'
 import handler as H
 H.POINTS = pts
@@ -108,6 +116,14 @@ check('first run writes rain-now.json', r1.get('written') and json.loads(store[(
 check('written as JSON with a 60 second cache', store['meta'] == {'ContentType': 'application/json', 'CacheControl': 'max-age=60'})
 r2 = H.lambda_handler({}, None)
 check('a repeat run for the same radar time is skipped', r2.get('skipped') is True)
+s3s = [kw for name, kw in made if name == 's3']
+check('the R2 client is built once, from Parameter Store values', len(s3s) == 1 and s3s[0].get('region_name') == 'auto' and s3s[0].get('endpoint_url') == 'test')
+H._R2 = None
+FakeSSM.get_parameters = lambda self, Names, WithDecryption: {'Parameters': []}
+try:
+    H.lambda_handler({}, None); check('missing Parameter Store values are an error', False)
+except RuntimeError as e:
+    check('missing Parameter Store values are an error', 'endpoint' in str(e))
 
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)

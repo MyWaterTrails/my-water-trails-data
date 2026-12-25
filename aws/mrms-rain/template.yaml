@@ -1,7 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   MWT rain now. Reads NOAA MRMS radar rain rate at each MWT launch every
-  2 minutes and writes rain-now.json to a private bucket. Stack name: mwt-mrms-rain.
+  2 minutes and writes rain-now.json to the MWT live bucket on Cloudflare R2.
+  The R2 address and upload key live in Parameter Store under /mwt/r2/. Stack name: mwt-mrms-rain.
 
 Parameters:
   CodeBucket:
@@ -18,24 +19,16 @@ Parameters:
       sns = run when NOAA announces a new PrecipRate file (topic in us-east-1).
       schedule = run every 2 minutes (needs EventBridge Scheduler permission on the deploy role).
 
+  LiveBucket:
+    Type: String
+    Default: mwt-live
+    Description: Cloudflare R2 bucket the app reads rain-now.json from.
+
 Conditions:
   UseSns: !Equals [!Ref Trigger, sns]
   UseSchedule: !Equals [!Ref Trigger, schedule]
 
 Resources:
-  OutputBucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketName: !Sub mwt-rain-now-${AWS::AccountId}
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
-
   LogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -58,11 +51,14 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action: [s3:GetObject, s3:PutObject]
-                Resource: !Sub "${OutputBucket.Arn}/rain-now.json"
+                Action: ssm:GetParameters
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/mwt/r2/*
               - Effect: Allow
-                Action: s3:ListBucket
-                Resource: !GetAtt OutputBucket.Arn
+                Action: kms:Decrypt
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt LogGroup.Arn
@@ -82,8 +78,9 @@ Resources:
       Code: {S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey}
       Environment:
         Variables:
-          OUTPUT_BUCKET: !Ref OutputBucket
+          OUTPUT_BUCKET: !Ref LiveBucket
           OUTPUT_KEY: rain-now.json
+          R2_PARAMS: /mwt/r2/
 
   SnsPermission:
     Type: AWS::Lambda::Permission
@@ -157,7 +154,7 @@ Resources:
       TreatMissingData: notBreaching
 
 Outputs:
-  OutputBucketName:
-    Value: !Ref OutputBucket
+  LiveBucket:
+    Value: !Ref LiveBucket
   FunctionName:
     Value: !Ref Function
