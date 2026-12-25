@@ -1,7 +1,8 @@
 # Rain now (NOAA MRMS radar)
 
 Reads the NOAA MRMS radar rain rate (PrecipRate, every 2 minutes, about
-1 km grid) at each MWT launch and writes one small file, `rain-now.json`.
+1 km grid) at each MWT launch and writes one small file, `rain-now.json`,
+to the MWT live bucket on Cloudflare R2 (`mwt-live`), where the app reads it.
 It reports the radar estimate only: no forecast, no smoothing, no
 thresholds and no verdicts. The app labels it as a radar estimate and
 shows its age.
@@ -35,6 +36,18 @@ shows its age.
 - `valid`: the radar time (UTC). Age = now minus `valid`.
 - `rate_in_hr` / `rate_mm_hr`: radar rain rate; `null` with `note` when MRMS has no value there.
 - `flag`: MRMS precipitation type code. `rqi`: radar quality, 0 to 1.
+
+## Where the file goes
+
+The job runs in AWS, next to NOAA's radar files, and writes to Cloudflare
+R2. It reads three values from AWS Systems Manager Parameter Store
+(us-east-2) at run time; none are in this repository:
+
+| Name | Type | Value |
+| --- | --- | --- |
+| `/mwt/r2/endpoint` | String | The R2 S3 API address for the account |
+| `/mwt/r2/access-key-id` | SecureString | Access key of an R2 token limited to `mwt-live`, Object Read & Write |
+| `/mwt/r2/secret-access-key` | SecureString | Secret of that token |
 
 ## How it runs
 
