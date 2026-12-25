@@ -1,0 +1,40 @@
+name: Hourly rain (NOAA NBM)
+# Every 10 minutes: check for a newer National Blend of Models run. When there is one, read the hourly expected rain
+# and chance for each launch, 36 hours ahead, and publish nbm.json to the nbm-data branch. Public NOAA data; no keys.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "4-59/10 * * * *"
+permissions:
+  contents: write
+concurrency:
+  group: nbm-data
+  cancel-in-progress: false
+jobs:
+  extract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Run already published
+        id: have
+        run: |
+          run="$(curl -sf "https://raw.githubusercontent.com/${{ github.repository }}/nbm-data/nbm.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["run"])' 2>/dev/null || true)"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "published: ${run:-none}"
+      - run: tools/get_places.sh places.json
+      - run: pip install --quiet pygrib==2.1.8 numpy==2.5.5
+      - run: python tools/nbm/nbm_extract.py --places places.json --skip-run "${{ steps.have.outputs.run }}"
+      - name: Publish to the nbm-data branch (single commit, no history)
+        if: hashFiles('out/nbm.json') != ''
+        run: |
+          mkdir pub && cp out/nbm.json pub/
+          cd pub
+          git init -q -b nbm-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -q -m "NBM hourly rain, run $(python3 -c 'import json; print(json.load(open("nbm.json"))["run"])')"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" nbm-data

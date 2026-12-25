@@ -1,0 +1,163 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  MWT rain now. Reads NOAA MRMS radar rain rate at each MWT launch every
+  2 minutes and writes rain-now.json to a private bucket. Stack name: mwt-mrms-rain.
+
+Parameters:
+  CodeBucket:
+    Type: String
+    Description: Artifact bucket that holds the code package (mwt-artifacts-ACCOUNT).
+  CodeKey:
+    Type: String
+    Description: Key of the code package in the artifact bucket.
+  Trigger:
+    Type: String
+    AllowedValues: [sns, schedule]
+    Default: sns
+    Description: >-
+      sns = run when NOAA announces a new PrecipRate file (topic in us-east-1).
+      schedule = run every 2 minutes (needs EventBridge Scheduler permission on the deploy role).
+
+Conditions:
+  UseSns: !Equals [!Ref Trigger, sns]
+  UseSchedule: !Equals [!Ref Trigger, schedule]
+
+Resources:
+  OutputBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub mwt-rain-now-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mwt-mrms-rain
+      RetentionInDays: 14
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mwt-mrms-rain
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: mwt-mrms-rain
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${OutputBucket.Arn}/rain-now.json"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt OutputBucket.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt LogGroup.Arn
+
+  Function:
+    Type: AWS::Lambda::Function
+    DependsOn: LogGroup
+    Properties:
+      FunctionName: mwt-mrms-rain
+      Description: Radar rain rate at each MWT launch (NOAA MRMS PrecipRate)
+      Runtime: python3.12
+      Architectures: [x86_64]
+      Handler: handler.lambda_handler
+      MemorySize: 512
+      Timeout: 60
+      Role: !GetAtt FunctionRole.Arn
+      Code: {S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey}
+      Environment:
+        Variables:
+          OUTPUT_BUCKET: !Ref OutputBucket
+          OUTPUT_KEY: rain-now.json
+
+  SnsPermission:
+    Type: AWS::Lambda::Permission
+    Condition: UseSns
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: sns.amazonaws.com
+      SourceArn: arn:aws:sns:us-east-1:123901341784:NewMRMSObject
+
+  SnsSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: UseSns
+    Properties:
+      Region: us-east-1
+      TopicArn: arn:aws:sns:us-east-1:123901341784:NewMRMSObject
+      Protocol: lambda
+      Endpoint: !GetAtt Function.Arn
+      FilterPolicyScope: MessageBody
+      FilterPolicy:
+        Records:
+          s3:
+            object:
+              key: [{prefix: CONUS/PrecipRate_00.00/}]
+
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Condition: UseSchedule
+    Properties:
+      RoleName: mwt-mrms-rain-schedule
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Function.Arn
+
+  Schedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: UseSchedule
+    Properties:
+      Name: mwt-mrms-rain
+      ScheduleExpression: rate(2 minutes)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !GetAtt Function.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        RetryPolicy: {MaximumRetryAttempts: 0}
+
+  ErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: mwt-mrms-rain-errors
+      AlarmDescription: The rain-now job failed in 3 of the last 3 five-minute periods.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Function}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  OutputBucketName:
+    Value: !Ref OutputBucket
+  FunctionName:
+    Value: !Ref Function
