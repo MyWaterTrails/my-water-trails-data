@@ -51,10 +51,11 @@ R2. It reads three values from AWS Systems Manager Parameter Store
 
 ## How it runs
 
-- `Trigger=sns` (default): NOAA's public topic `NewMRMSObject` (us-east-1)
-  announces each new file; a filter passes only `CONUS/PrecipRate_00.00/`.
-- `Trigger=schedule`: every 2 minutes. Needs EventBridge Scheduler
-  permission added to the deploy role first.
+- `Trigger=schedule` (default): every 2 minutes, by EventBridge Scheduler in
+  us-east-2. The job skips a radar time it has already written.
+- `Trigger=sns`: NOAA's public topic `NewMRMSObject` announces each new file;
+  a filter passes only `CONUS/PrecipRate_00.00/`. The topic is in us-east-1,
+  which the account's current AWS plan blocks, so this is not used for now.
 
 Data: NOAA MRMS on the NOAA Open Data Dissemination program (bucket
 `noaa-mrms-pds`), public, no key. MRMS codes: -1 no coverage, -3 missing.
