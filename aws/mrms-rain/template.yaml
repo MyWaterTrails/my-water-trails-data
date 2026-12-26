@@ -14,10 +14,11 @@ Parameters:
   Trigger:
     Type: String
     AllowedValues: [sns, schedule]
-    Default: sns
+    Default: schedule
     Description: >-
-      sns = run when NOAA announces a new PrecipRate file (topic in us-east-1).
-      schedule = run every 2 minutes (needs EventBridge Scheduler permission on the deploy role).
+      schedule = run every 2 minutes (EventBridge Scheduler, us-east-2).
+      sns = run when NOAA announces a new PrecipRate file; the topic is in us-east-1,
+      which the account's current AWS plan does not allow.
 
   LiveBucket:
     Type: String

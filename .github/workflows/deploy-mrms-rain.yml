@@ -13,10 +13,10 @@ on:
   workflow_dispatch:
     inputs:
       trigger:
-        description: "How the job runs: sns (NOAA new-file notice) or schedule (every 2 minutes)"
+        description: "How the job runs: schedule (every 2 minutes) or sns (NOAA new-file notice; needs an AWS plan that allows us-east-1)"
         type: choice
-        options: [sns, schedule]
-        default: sns
+        options: [schedule, sns]
+        default: schedule
 
 permissions:
   contents: read
@@ -73,7 +73,7 @@ jobs:
             --template-file aws/mrms-rain/template.yaml \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
-            --parameter-overrides CodeBucket="$CODE_BUCKET" CodeKey="$CODE_KEY" Trigger="${{ inputs.trigger || 'sns' }}"
+            --parameter-overrides CodeBucket="$CODE_BUCKET" CodeKey="$CODE_KEY" Trigger="${{ inputs.trigger || 'schedule' }}"
       - name: Run once and show the result
         run: |
           aws lambda invoke --function-name mwt-mrms-rain --payload '{}' --cli-binary-format raw-in-base64-out "$RUNNER_TEMP/out.json" > /dev/null
