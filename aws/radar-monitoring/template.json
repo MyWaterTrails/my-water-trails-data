@@ -1,0 +1,205 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Independent MWT radar published-data freshness monitoring and email alarms",
+  "Resources": {
+    "CheckRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        ],
+        "Policies": [
+          {
+            "PolicyName": "CloudWatchRadarMetric",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "cloudwatch:PutMetricData",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "cloudwatch:namespace": "MWT/Radar"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "CheckFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": "mwt-radar-freshness-check",
+        "Runtime": "python3.12",
+        "Handler": "index.handler",
+        "Timeout": 25,
+        "MemorySize": 128,
+        "Role": {
+          "Fn::GetAtt": [
+            "CheckRole",
+            "Arn"
+          ]
+        },
+        "Code": {
+          "ZipFile": "import json,os,datetime,urllib.request,boto3\ndef handler(event,context):\n now=datetime.datetime.now(datetime.timezone.utc)\n req=urllib.request.Request(os.environ['RADAR_URL'],headers={'Cache-Control':'no-cache','User-Agent':'MWT-radar-health-check/1.0'})\n with urllib.request.urlopen(req,timeout=12) as response:\n  rec=json.loads(response.read())\n  stamp=rec.get('valid')\n  if not stamp: raise ValueError('radar valid timestamp missing')\n  valid=datetime.datetime.fromisoformat(stamp.replace('Z','+00:00'))\n  age=(now-valid).total_seconds()/60\n  if age < -5: raise ValueError('unexpected future timestamp')\n  if not isinstance(rec.get('points'),dict) or not rec['points']: raise ValueError('missing radar points')\n  modified=response.headers.get('Last-Modified')\n  write_age=None\n  if modified:\n   from email.utils import parsedate_to_datetime\n   write_age=(now-parsedate_to_datetime(modified)).total_seconds()/60\n  metrics=[{'MetricName':'RadarAgeMinutes','Value':max(0,age),'Unit':'None'}]\n  if write_age is not None: metrics.append({'MetricName':'PublicObjectAgeMinutes','Value':max(0,write_age),'Unit':'None'})\n  boto3.client('cloudwatch').put_metric_data(Namespace='MWT/Radar',MetricData=metrics)\n  print(json.dumps({'valid':stamp,'radar_age_minutes':round(age,2),'public_write_age_minutes':None if write_age is None else round(write_age,2),'points':len(rec['points'])}))\n  return {'radar_age_minutes':round(age,2),'public_write_age_minutes':None if write_age is None else round(write_age,2)}\n"
+        },
+        "Environment": {
+          "Variables": {
+            "RADAR_URL": "https://pub-6f43b74bab06453dac8b12bed9f8915d.r2.dev/rain-now.json"
+          }
+        }
+      }
+    },
+    "ScheduleRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "scheduler.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "InvokeChecker",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "CheckFunction",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "CheckSchedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "mwt-radar-freshness-check",
+        "ScheduleExpression": "rate(5 minutes)",
+        "FlexibleTimeWindow": {
+          "Mode": "OFF"
+        },
+        "Target": {
+          "Arn": {
+            "Fn::GetAtt": [
+              "CheckFunction",
+              "Arn"
+            ]
+          },
+          "RoleArn": {
+            "Fn::GetAtt": [
+              "ScheduleRole",
+              "Arn"
+            ]
+          },
+          "RetryPolicy": {
+            "MaximumRetryAttempts": 2,
+            "MaximumEventAgeInSeconds": 300
+          }
+        }
+      }
+    },
+    "RadarAgeAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "MWT/Radar",
+        "Statistic": "Maximum",
+        "Period": 300,
+        "EvaluationPeriods": 2,
+        "DatapointsToAlarm": 2,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "Threshold": 15,
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Fn::Sub": "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:mwt-operations-alerts"
+          }
+        ],
+        "AlarmName": "mwt-radar-data-stale",
+        "AlarmDescription": "Public radar valid time is more than 15 minutes old in 2 consecutive five-minute periods, or freshness checks stopped.",
+        "MetricName": "RadarAgeMinutes"
+      }
+    },
+    "PublicationAgeAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "MWT/Radar",
+        "Statistic": "Maximum",
+        "Period": 300,
+        "EvaluationPeriods": 2,
+        "DatapointsToAlarm": 2,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "Threshold": 15,
+        "TreatMissingData": "breaching",
+        "AlarmActions": [
+          {
+            "Fn::Sub": "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:mwt-operations-alerts"
+          }
+        ],
+        "AlarmName": "mwt-radar-publication-stale",
+        "AlarmDescription": "Public radar object last modified more than 15 minutes ago in 2 consecutive periods, or metrics absent.",
+        "MetricName": "PublicObjectAgeMinutes"
+      }
+    },
+    "CheckerErrorAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "mwt-radar-freshness-check-errors",
+        "AlarmDescription": "Independent radar freshness checker Lambda failed",
+        "Namespace": "AWS/Lambda",
+        "MetricName": "Errors",
+        "Dimensions": [
+          {
+            "Name": "FunctionName",
+            "Value": {
+              "Ref": "CheckFunction"
+            }
+          }
+        ],
+        "Statistic": "Sum",
+        "Period": 300,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Fn::Sub": "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:mwt-operations-alerts"
+          }
+        ]
+      }
+    }
+  }
+}
