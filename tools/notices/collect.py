@@ -7,8 +7,10 @@ Sources (all public, no keys):
     Sector New York area
 
 Each source is fetched on its own; a failed source is recorded in "sources" with its error and never stops the rest.
-Text is kept as published (in a readable case); nothing is invented. Times are ISO 8601 UTC where they can be parsed.
-Standard library only, so it runs on a plain GitHub Actions runner.
+When the last published file is given, a failed source keeps its last good list, and "checked" says how old that is.
+Text is kept as published (in a readable case), without the names and phone numbers of people who reported something;
+nothing is invented. Times are ISO 8601 UTC where they can be parsed.
+Standard library only, so it runs on a plain GitHub Actions runner and in AWS Lambda (aws/notices).
 """
 import html
 import json
@@ -36,7 +38,7 @@ FR_API = "https://www.federalregister.gov/api/v1/documents.json"
 MONTHS = {m: i + 1 for i, m in enumerate(["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"])}
 
 
-def get(url, timeout=30):
+def get(url, timeout=20):
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
@@ -54,6 +56,19 @@ def readable(text):
             t = re.sub(re.escape(w), w, t, flags=re.I)
         t = re.sub(r"\b(llnr|bnm|lnm|vhf|uscg|cotp|nws|nm)\b", lambda m: m.group(1).upper(), t)
     return t
+
+
+PHONE = r"(?:\+?1[-. ])?(?:\(\d{3}\)\s?|\b\d{3}[-. ]\s?)\d{3}[-. ]\d{4}\b"
+
+
+def without_people(text):
+    """The notice without who reported it or whom to phone: private names and numbers stay out of the published file.
+    The official notice, one tap away, still has them. Radio channels are kept."""
+    t = re.sub(r"\bPOC:?\s[^:]{0,60}?" + PHONE, "", text or "", flags=re.I)
+    t = re.sub(r"\b(?:REPORTED BY|R/S)\s[^:]{0,60}?" + PHONE, "Reported", t, flags=re.I)
+    t = re.sub(r"\bREPORTED BY\s+[^:.;/)]{1,60}?(?=\s*(?:/|\)|;|\.|NOT VERIFIED|\d{1,2}\.\s|$))", "Reported", t, flags=re.I)
+    t = re.sub(PHONE, "", t)
+    return re.sub(r"\s{2,}", " ", t).strip()
 
 
 def name_case(text):
@@ -213,11 +228,14 @@ BNM_TYPES = {"aton": "Aid to navigation", "bridge": "Bridge", "marine event": "M
 def bnm():
     raw = []
     for sector, url in BNM_FEEDS.items():
-        root = ET.fromstring(get(url))
-        for it in root.iter("item"):
+        items = list(ET.fromstring(get(url)).iter("item"))
+        if not items:  # the feed lists past notices too, so an empty one is a fault, not a quiet day
+            raise ValueError(f"no notices in the {sector} feed")
+        for it in items:
             title = html.unescape(it.findtext("title") or "").strip()
             desc = html.unescape(re.sub(r"<[^>]+>", " ", it.findtext("description") or "")).replace("\u200e", "")
             desc = re.sub(r"\s+", " ", desc).replace(" BT", "").strip()
+            desc = without_people(desc)
             pub = it.findtext("pubDate")
             try:
                 issued = parsedate_to_datetime(pub) if pub else None
@@ -362,18 +380,64 @@ def federal_register():
     return out
 
 
-def main():
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    result = {"generated": now, "sources": [], "notices": []}
-    for name, fn in [("NWS marine alerts", nws), ("USCG Broadcast Notices to Mariners", bnm), ("Federal Register, Coast Guard zones", federal_register)]:
+SOURCES = [("nws", "NWS marine alerts", nws), ("bnm", "USCG Broadcast Notices to Mariners", bnm),
+           ("fr", "Federal Register, Coast Guard zones", federal_register)]
+
+
+def parse(v):
+    """An ISO time from a published file, or None for a missing value or a date alone."""
+    try:
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        return d if d.tzinfo else None
+    except (AttributeError, ValueError):
+        return None
+
+
+def still_open(n):
+    """A notice kept from the last good check: whether it is still open now. The same rules as when it was read."""
+    ends, retired = parse(n.get("ends")), parse(n.get("message_ends"))
+    gone = ends or (retired + UNSURE_KEEP if retired and not n.get("time_confirmed", True) else retired)
+    return not gone or gone >= NOW
+
+
+def as_of_now(n):
+    """A kept Coast Guard zone turns into a warning when its hours begin, even while the feed cannot be read."""
+    starts, ends = parse(n.get("starts")), parse(n.get("ends"))
+    if n["id"].startswith("bnm:") and n.get("kind") == "zone" and starts and ends and starts <= NOW < ends:
+        return dict(n, level="urgent")
+    return n
+
+
+def collect(previous=None, now=None):
+    """Read every source once. previous is the last published file: a source that fails keeps its last good list from
+    there, less what has ended since. Each source's "checked" is the last time it was read in full."""
+    global NOW
+    NOW = now or datetime.now(timezone.utc)
+    stamp = iso(NOW.replace(microsecond=0))
+    before = previous if isinstance(previous, dict) else {}
+    was = {x.get("name"): x for x in before.get("sources", [])}
+    result = {"generated": stamp, "sources": [], "notices": [], "standing_rules": []}
+    for key, name, fn in SOURCES:
         try:
             items = fn()
-            result["notices"].extend(items)
-            result["sources"].append({"name": name, "ok": True, "count": len(items)})
+            result["sources"].append({"name": name, "ok": True, "count": len(items), "checked": stamp})
+            if key == "fr":
+                result["standing_rules"] = list(standing)
         except Exception as e:  # one failed source never stops the rest
-            result["sources"].append({"name": name, "ok": False, "count": 0, "error": f"{type(e).__name__}: {e}"[:200]})
-    result["standing_rules"] = standing
+            old = was.get(name, {})
+            items = [as_of_now(n) for n in before.get("notices", []) if n.get("id", "").startswith(key + ":") and still_open(n)]
+            result["sources"].append({"name": name, "ok": False, "count": len(items),
+                                      "checked": old.get("checked") or (before.get("generated") if old.get("ok") else None),
+                                      "error": f"{type(e).__name__}: {e}"[:200]})
+            if key == "fr":
+                result["standing_rules"] = before.get("standing_rules", [])
+        result["notices"].extend(items)
     result["notices"].sort(key=lambda n: {"urgent": 0, "advisory": 1, "info": 2}.get(n["level"], 3))
+    return result
+
+
+def main():
+    result = collect()
     import os
     os.makedirs("out", exist_ok=True)
     with open("out/notices.json", "w") as f:

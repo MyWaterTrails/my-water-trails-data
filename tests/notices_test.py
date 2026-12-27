@@ -18,17 +18,19 @@ def check(name, ok, got=None):
 def et(y, mo, d, h=0, mi=0): return datetime(y, mo, d, h, mi, tzinfo=C.ET_TZ)
 def when(v): return v and datetime.fromisoformat(v.replace('Z', '+00:00')).astimezone(C.ET_TZ).strftime('%b %-d %-I:%M %p')
 
+OTHER_FEED = '<item><title>CANCEL BNM 0001-26</title><description>CANCEL BNM 0001-26</description></item>'  # a feed is never empty
+
 def bnm(notices, now):
     """What the collector publishes at `now` from a feed holding these (title, text) notices."""
     items = ''.join(f'<item><title>{C.html.escape(t)}</title><description>{C.html.escape(x)}</description>'
                     f'<link>https://example.test/{i}</link><pubDate>Wed, 23 Dec 2026 12:25:43 +0000</pubDate></item>' for i, (t, x) in enumerate(notices))
     C.NOW = now
-    C.get = lambda url, timeout=30: f'<rss><channel>{items if "379" in url else ""}</channel></rss>'.encode()
+    C.get = lambda url, timeout=20: f'<rss><channel>{items if "379" in url else OTHER_FEED}</channel></rss>'.encode()
     return C.bnm()
 
 def rule(now, **d):
     C.NOW = now
-    C.get = lambda url, timeout=30: json.dumps({'results': [d]}).encode()
+    C.get = lambda url, timeout=20: json.dumps({'results': [d]}).encode()
     return C.federal_register()
 
 # --- 1. Fireworks on New Year's Eve (BNM 0609-26): past midnight, and a no-entry zone sent as "Marine event"

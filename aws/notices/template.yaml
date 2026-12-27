@@ -1,0 +1,155 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  MWT notices. Reads Coast Guard, NWS and Federal Register notices for paddlers every
+  10 minutes and writes notices.json to the MWT live bucket on Cloudflare R2.
+  The R2 address and upload key live in Parameter Store under /mwt/r2/. Stack name: mwt-notices.
+
+Parameters:
+  CodeBucket:
+    Type: String
+    Description: Artifact bucket that holds the code package (mwt-artifacts-ACCOUNT).
+  CodeKey:
+    Type: String
+    Description: Key of the code package in the artifact bucket.
+  LiveBucket:
+    Type: String
+    Default: mwt-live
+    Description: Cloudflare R2 bucket the app will read notices.json from.
+  AlertTopic:
+    Type: String
+    Default: mwt-operations-alerts
+    Description: Name of the existing SNS topic that emails the owner. Same account and region.
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mwt-notices
+      RetentionInDays: 14
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mwt-notices
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: mwt-notices
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/mwt/r2/*
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt LogGroup.Arn
+
+  Function:
+    Type: AWS::Lambda::Function
+    DependsOn: LogGroup
+    Properties:
+      FunctionName: mwt-notices
+      Description: Coast Guard, NWS and Federal Register notices for paddlers
+      Runtime: python3.12
+      Architectures: [x86_64]
+      Handler: handler.lambda_handler
+      MemorySize: 256
+      Timeout: 120
+      Role: !GetAtt FunctionRole.Arn
+      Code: {S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey}
+      Environment:
+        Variables:
+          OUTPUT_BUCKET: !Ref LiveBucket
+          OUTPUT_KEY: notices.json
+          R2_PARAMS: /mwt/r2/
+          LATE_MIN: "20"
+
+  # A failed run waits for the next one, 10 minutes later, instead of repeating at once.
+  NoRepeat:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Function
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mwt-notices-schedule
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Function.Arn
+
+  Schedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: mwt-notices
+      ScheduleExpression: rate(10 minutes)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !GetAtt Function.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        RetryPolicy: {MaximumRetryAttempts: 0}
+
+  LateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: mwt-notices-late
+      AlarmDescription: >-
+        The notices job failed twice in a row, or a source has not been read for more than 20 minutes.
+        The app keeps the last good list. The log group /aws/lambda/mwt-notices names the source.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Function}]
+      Statistic: Sum
+      Period: 600
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopic}"]
+
+  StoppedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: mwt-notices-stopped
+      AlarmDescription: The notices job has not run for 30 minutes.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions: [{Name: FunctionName, Value: !Ref Function}]
+      Statistic: Sum
+      Period: 1800
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Sub "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopic}"]
+
+Outputs:
+  LiveBucket:
+    Value: !Ref LiveBucket
+  FunctionName:
+    Value: !Ref Function
