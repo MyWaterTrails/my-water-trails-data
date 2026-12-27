@@ -127,5 +127,21 @@ check('two dates written out: read as written', (when(n['starts']), when(n['ends
 n = bnm([('SAFETY/EAST RIVER/HAZARD/SEC SNY BNM 0998-26', 'VESSELS MAY NOT ENTER THE WATERS NEAR THE PIER. BT')], et(2026, 12, 26, 21))[0]
 check('no entry without a zone name: flagged for a person', 'no_entry_not_in_title' in n['checks'], n['checks'])
 
+# --- 8. Names and phone numbers of people who reported something stay out of the published file (made-up people)
+for words, want in [
+    ('4. Narrative: Reported by PAT EXAMPLE 212-555-0142 5. TEST LIGHT is out.', '4. Narrative: Reported. 5. TEST LIGHT is out.'),
+    ('NARRATIVE: DISCREPANCY REPORTED BY CAPT PAT EXAMPLE 908-555-0142/ NOT VERIFIED 6. BUOY', 'NARRATIVE: Report not verified. 6. BUOY'),
+    ('4. NARRATIVE: REPORT NOT VERIFIED / HARBOR MASTER: PAT EXAMPLE, 5. BUOY 5 IS REPORTED MISSING.', '4. NARRATIVE: Report not verified. 5. BUOY 5 IS REPORTED MISSING.'),
+    ('NARRATIVE: PAT EXAMPLE REPORTED AIDS SHOWING IMPROPER CHARACTERISTICS (UNVERIFIED).', 'NARRATIVE: Report not verified: improper characteristics.'),
+    ('5. NARRATIVE: CG ANT EXAMPLE DISESTABLISHED TEST RIVER LB 95 (38385), TEST RIVER 104 (38415) 6. BNM', '5. NARRATIVE: CG ANT EXAMPLE DISESTABLISHED TEST RIVER LB 95 (38385), TEST RIVER 104 (38415) 6. BNM'),
+    ('REPORT NOT VERIFIED R/S TUG EXAMPLE 718-555-0142 6. BNM', 'REPORT NOT VERIFIED Reported 6. BNM'),
+    ('CAUTION. 8. POC: BM1 PAT EXAMPLE (845) 555-0142 9. HUDSON RIVER', 'CAUTION. 8. 9. HUDSON RIVER'),
+    ('Reported by Pat Not Verified', 'Reported Not Verified'),
+    ('CONTACT VTS NEW YORK ON VHF CHANNEL 14.', 'CONTACT VTS NEW YORK ON VHF CHANNEL 14.'),
+    ('POSITION 40-36.117N 074-00.800W (LLNR 37663.3) BNM SEC NY 0614-26', 'POSITION 40-36.117N 074-00.800W (LLNR 37663.3) BNM SEC NY 0614-26')]:
+    check('people: ' + want[:48], C.without_people(words) == want, C.without_people(words))
+n = bnm([('SAFETY/EAST RIVER/ATON/SEC SNY BNM 0902-26', '2. Aid name: TEST LIGHT 3. LLNR: 27330 4. Narrative: Reported by PAT EXAMPLE 212-555-0142 5. TEST LIGHT (LLNR 27330) is reported extinguished. BT')], et(2026, 12, 26, 21))[0]
+check('published notice: no reporter, and what is wrong is kept', not any(w in json.dumps(n).upper() for w in ('PAT EXAMPLE', '555-0142')) and 'reported extinguished' in n['text'], n['text'])
+
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)
