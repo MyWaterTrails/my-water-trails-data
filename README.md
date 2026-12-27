@@ -17,6 +17,13 @@ and wait for the required reviewer on the `aws` environment.
 
 Data: NOAA and NWS public data. Not for navigation.
 
+## How notice times are read
+
+`starts` and `ends` are the hours a Coast Guard notice says it is in force. `message_ends` is when the Coast Guard retires
+the message; it is never used as the end of the event. When the hours cannot be read with confidence, `starts` and `ends`
+are empty, `time_confirmed` is false, `checks` says why, and the notice stays in the file with its original text.
+`checks` can also hold points for a person to look at. Checks: `python3 tests/notices_test.py`.
+
 ## How changes are made
 
 `main` holds the jobs. Each change is made on one short-lived branch, reviewed, merged into `main`, then deleted.

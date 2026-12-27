@@ -17,13 +17,14 @@ import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 ET_TZ = ZoneInfo("America/New_York")
 NOW = datetime.now(timezone.utc)
 KEEP_OPEN_DAYS = 60  # notices with no end date are dropped after this; the feed has no cancellation for every one
+UNSURE_KEEP = timedelta(hours=24)  # a notice whose hours could not be read stays this long after its message is retired
 
 UA = {"User-Agent": "MyWaterTrails notices collector (github.com/MyWaterTrails/my-water-trails-data)", "Accept": "*/*"}
 NWS_ZONES = ["ANZ338", "ANZ335", "ANZ345", "ANZ353", "ANZ355"]
@@ -130,39 +131,79 @@ def iso(dt):
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if dt else None
 
 
+DATE = r"([A-Z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})"
+CLOCK = r"(\d{1,2}(?::\d{2})?)\s*([AP])\.?\s*M\b\.?"
+UNTIL = r"\s+(?:UNTIL|TO|THROUGH)\s+(?:APPROXIMATELY\s+)?"
+
+
+def local(mon, day, year, clock, ap):
+    """New York wall-clock time. Raises KeyError or ValueError when the words are not a real date and time."""
+    h, _, mi = clock.partition(":")
+    if not 1 <= int(h) <= 12:
+        raise ValueError("hour " + h)
+    return datetime(int(year), MONTHS[mon[:3].upper()], int(day), int(h) % 12 + (12 if ap.upper() == "P" else 0), int(mi or 0), tzinfo=ET_TZ)
+
+
 def event_window(text):
-    """'ON DECEMBER 11, 2026, FROM 6:00 PM UNTIL 8:00 PM' (New York time) -> (start, end) as datetimes, else (None, None)."""
-    m = re.search(r"(?:ON\s+)?([A-Z]+)\s+(\d{1,2}),?\s+(\d{4}),?\s+FROM\s+(?:APPROXIMATELY\s+)?(\d{1,2}(?::\d{2})?)\s*([AP])\.?\s*M\.?\s+(?:UNTIL|TO|THROUGH)\s+(?:APPROXIMATELY\s+)?(\d{1,2}(?::\d{2})?)\s*([AP])\.?\s*M", text or "", re.I)
-    if not m:
-        m2 = re.search(r"FROM\s+(\d{1,2}(?::\d{2})?)\s*([AP])\.?\s*M\.?\s+ON\s+([A-Z]+)\s+(\d{1,2}),?\s+(\d{4}),?\s+(?:THROUGH|UNTIL|TO)\s+(\d{1,2}(?::\d{2})?)\s*([AP])\.?\s*M\.?\s+ON\s+([A-Z]+)\s+(\d{1,2}),?\s+(\d{4})", text or "", re.I)
-        if not m2:
-            return None, None
-        t1, ap1, mo1, d1, y1, t2, ap2, mo2, d2, y2 = m2.groups()
+    """The hours a notice says it is in force, New York time: (start, end, problem).
 
-        def at2(t, ap, mo, d, y):
-            h, _, mi = t.partition(":")
-            return datetime(int(y), MONTHS[mo[:3].upper()], int(d), int(h) % 12 + (12 if ap.upper() == "P" else 0), int(mi or 0), tzinfo=ET_TZ)
+    Reads three ways the Coast Guard writes them:
+      ON DECEMBER 31, 2026, FROM 11:59 PM UNTIL 12:30 AM          one date; an end at or before the start is the next day
+      from 1:00 a.m. to 8:00 p.m. on December 24, 2026            the same, with the date last
+      FROM 8:00 PM ON DECEMBER 30, 2026 UNTIL 2:00 AM ON DECEMBER 31, 2026   both dates written out
 
+    problem is None, or says why the hours cannot be relied on: "time_not_read" (the text gives hours in a way not listed
+    here), "end_before_start" (both dates written out, but in the wrong order), "more_than_one_time" (several windows or
+    dates; only one could be shown). With a problem, start and end are both None: hours are never guessed.
+    """
+    t = re.sub(r"\s+", " ", text or "")
+    found, used = [], set()
+    try:
+        for m in re.finditer(DATE + r",?\s+FROM\s+(?:APPROXIMATELY\s+)?" + CLOCK + UNTIL + CLOCK + r"(?!\s+ON\s+[A-Z]{3,9}\.?\s+\d)", t, re.I):
+            mon, day, year, t1, ap1, t2, ap2 = m.groups()
+            found.append((local(mon, day, year, t1, ap1), local(mon, day, year, t2, ap2), True))
+        for m in re.finditer(r"FROM\s+(?:APPROXIMATELY\s+)?" + CLOCK + UNTIL + CLOCK + r",?\s+ON\s+(?:[A-Z]+DAY,?\s+)?" + DATE, t, re.I):
+            t1, ap1, t2, ap2, mon, day, year = m.groups()
+            found.append((local(mon, day, year, t1, ap1), local(mon, day, year, t2, ap2), True))
+        for m in re.finditer(r"FROM\s+(?:APPROXIMATELY\s+)?" + CLOCK + r",?\s+ON\s+(?:[A-Z]+DAY,?\s+)?" + DATE + r",?" + UNTIL + CLOCK + r",?\s+ON\s+(?:[A-Z]+DAY,?\s+)?" + DATE, t, re.I):
+            t1, ap1, mo1, d1, y1, t2, ap2, mo2, d2, y2 = m.groups()
+            found.append((local(mo1, d1, y1, t1, ap1), local(mo2, d2, y2, t2, ap2), False))
+    except (KeyError, ValueError):
+        return None, None, "time_not_read"
+    if not found:
+        return None, None, "time_not_read" if re.search(CLOCK, t, re.I) else None
+    if len({(s, e) for s, e, _ in found}) > 1:
+        return None, None, "more_than_one_time"
+    start, end, one_date = found[0]
+    if end <= start:
+        if not one_date:
+            return None, None, "end_before_start"
+        end += timedelta(days=1)
+    for mon, day, year in re.findall(DATE, t, re.I):
         try:
-            return at2(t1, ap1, mo1, d1, y1), at2(t2, ap2, mo2, d2, y2)
+            used.add(datetime(int(year), MONTHS[mon[:3].upper()], int(day)).date())
         except (KeyError, ValueError):
-            return None, None
-    mon, day, year, t1, ap1, t2, ap2 = m.groups()
-    try:
-        month = MONTHS[mon[:3].upper()]
-    except KeyError:
-        return None, None
+            pass
+    if used - {start.date(), end.date()}:
+        return None, None, "more_than_one_time"
+    return start, end, None
 
-    def at(t, ap):
-        h, _, mi = t.partition(":")
-        h = int(h) % 12 + (12 if ap.upper() == "P" else 0)
-        return datetime(int(year), month, int(day), h, int(mi or 0), tzinfo=ET_TZ)
 
-    try:
-        start, end = at(t1, ap1), at(t2, ap2)
-    except ValueError:
-        return None, None
-    return start, end
+def message_end(text):
+    """The "CANCEL AT//011730Z JAN 27//" line: when the Coast Guard retires the message. Not when the event ends."""
+    m = re.search(r"CANCEL\s*AT\s*//?\s*([^/]+)//", text or "", re.I)
+    d = dtg(m.group(1)) if m else None
+    return datetime.fromisoformat(d.replace("Z", "+00:00")) if d else None
+
+
+NO_ENTRY = r"MAY NOT ENTER|NOT AUTHORIZED TO ENTER|(?:ENTRY|TRANSIT)\b[^.]{0,80}\b(?:PROHIBITED|NOT (?:PERMITTED|ALLOWED|AUTHORIZED))|NO VESSELS? (?:MAY|SHALL|WILL BE PERMITTED TO) ENTER"
+BRIDGE_SHUT = r"\bBRIDGE\b.*(?:DOWN POSITION|CLOSED POSITION|OUT OF SERVICE|\bOOS\b|\bSTUCK\b|INOPERABLE|UNABLE TO OPEN)"
+
+
+def zone_title(text):
+    """The zone's own name as the notice words it, such as "Fireworks safety zone", or None."""
+    m = re.search(r"\b(?:(FIREWORKS?)\s+)?(SAFETY|SECURITY)\s+ZONE\b", text or "", re.I)
+    return " ".join(w for w in m.groups() if w).lower().capitalize() + " zone" if m else None
 
 
 BNM_TYPES = {"aton": "Aid to navigation", "bridge": "Bridge", "marine event": "Marine event", "security": "Security zone",
@@ -204,13 +245,16 @@ def bnm():
         parts = [p.strip() for p in title.split("/")]
         typ = BNM_TYPES.get(parts[2].lower()) if len(parts) >= 4 else None
         place = parts[1] if len(parts) >= 4 else None
-        start, end = event_window(desc)
-        cancel = re.search(r"CANCEL\s*AT\s*//?\s*([^/]+)//", full, re.I)
-        if cancel and dtg(cancel.group(1)):
-            end = datetime.fromisoformat(dtg(cancel.group(1)).replace("Z", "+00:00"))
-        if end and end < NOW:
+        start, end, problem = event_window(desc)
+        retired = message_end(full)
+        checks = [problem] if problem else []
+        if end and retired and retired < end:
+            checks.append("message_ends_before_event")  # the hours in the text are kept; the message ran out first
+        # Leaves at the end of the event. Without one, when its message is retired, and later if its hours are in doubt.
+        gone = end or (retired + UNSURE_KEEP if retired and problem else retired)
+        if gone and gone < NOW:
             continue
-        if not end and issued and (NOW - issued).days > KEEP_OPEN_DAYS:
+        if not gone and issued and (NOW - issued).days > KEEP_OPEN_DAYS:
             continue
         aids = re.search(r"AID NAMES?(?:\(S\))?:\s*(.+?)(?:\s+\d\.\s|\s+LLNR|$)", full, re.I)
         aid_list = [a.strip(" :;.") for a in re.split(r"\s*[/,]\s*", aids.group(1))] if aids else []
@@ -219,6 +263,8 @@ def bnm():
             kind = "zone"
         elif typ == "Bridge":
             kind = "bridge"
+        elif kind != "zone" and re.search(BRIDGE_SHUT, desc, re.I):
+            kind = "bridge"  # some bridge closures are sent under the aid to navigation heading
         elif typ == "Aid to navigation" and kind == "general":
             kind = "aid-to-navigation"
         if aid_list and len(aid_list) == 1:
@@ -227,8 +273,18 @@ def bnm():
             headline = f"{len(aid_list)} aids to navigation"
         else:
             headline = typ or "Notice"
+        # The heading the notice was sent under can be milder than what it says: a no-entry zone sent as "Marine event".
+        if kind == "zone":
+            headline = zone_title(full) or headline
+        elif kind == "bridge":
+            headline = "Bridge"
+        no_entry = bool(re.search(NO_ENTRY, desc, re.I))
+        if no_entry and not re.search(r"zone", headline, re.I):
+            checks.append("no_entry_not_in_title")
+        if kind == "zone" and not start and not problem:
+            checks.append("no_hours_given")
         level = "advisory"
-        if kind == "zone" and start and start <= NOW <= (end or start):
+        if kind == "zone" and start and start <= NOW < end:
             level = "urgent"
         elif kind == "bridge":
             level = "info"
@@ -242,13 +298,28 @@ def bnm():
             "text": desc,
             "aids": [name_case(a) for a in aid_list][:30],
             "issued": iso(issued), "starts": iso(start), "ends": iso(end),
-            "until_cancelled": end is None,
+            "message_ends": iso(retired),
+            "until_cancelled": end is None and retired is None,
+            "no_entry": no_entry,
+            "checks": checks, "time_confirmed": not (set(checks) - {"message_ends_before_event", "no_entry_not_in_title"}),
             "points": positions(full), "url": link or url,
         })
     return out
 
 
 standing = []
+
+
+def rule_end(dates):
+    """The end of a rule from its dates line, with its hour when it gives one: "through 5 p.m. on May 27, 2027".
+    The line can also give an earlier, already past "through" date for actual notice, so the latest one counts."""
+    ends = []
+    for clock, ap, mon, day, year in re.findall(r"through\s+(?:" + CLOCK + r"\s+(?:on\s+)?)?" + DATE, dates or "", re.I):
+        try:
+            ends.append(local(mon, day, year, clock, ap) if clock else datetime(int(year), MONTHS[mon[:3].upper()], int(day), 23, 59, tzinfo=ET_TZ))
+        except (KeyError, ValueError):
+            continue
+    return max(ends, default=None)
 
 
 def federal_register():
@@ -264,27 +335,28 @@ def federal_register():
         if not re.search(r"safety zone|security zone|special local regulation|regulated navigation area", title, re.I):
             continue
         dates = d.get("dates") or ""
-        ends = None
-        thr = re.findall(r"through\s+(?:[\d:apm. ]+on\s+)?([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", dates)
-        if thr:
-            try:
-                ends = datetime.strptime(thr[-1], "%B %d, %Y").replace(hour=23, minute=59, tzinfo=ET_TZ)
-            except ValueError:
-                ends = None
+        ends = rule_end(dates)
         if ends and ends < NOW:
             continue
         if not ends:  # standing rules (recurring events, permanent zones) belong to the map's zones layer, not notices
             standing.append({"title": title, "url": d.get("html_url"), "published": d.get("publication_date")})
             continue
         place = title.split(";", 1)[1].strip() if ";" in title else None
+        abstract = (d.get("abstract") or "").strip()
+        no_entry = bool(re.search(NO_ENTRY, abstract, re.I))
+        # "will only be enforced during periods when ...": in effect, but enforced only some of the time
+        part_time = bool(re.search(r"only\s+(?:be\s+)?enforced?\b", dates + " " + abstract, re.I))
+        in_effect = (d.get("effective_on") or "9999") <= NOW.astimezone(ET_TZ).date().isoformat()
         out.append({
             "id": "fr:" + (d.get("document_number") or title),
-            "source": "Federal Register (Coast Guard)", "kind": "zone", "level": "advisory",
+            "source": "Federal Register (Coast Guard)", "kind": "zone", "level": "urgent" if no_entry and in_effect and not part_time else "advisory",
             "title": title.split(";")[0].strip(), "place": place, "area": "Sector New York",
             "summary": (d.get("abstract") or "").strip(),
             "text": dates.strip(),
             "issued": d.get("publication_date"), "starts": d.get("effective_on"), "ends": iso(ends),
-            "until_cancelled": False,
+            "message_ends": None, "until_cancelled": False, "no_entry": no_entry,
+            # only the summary is read here; who is exempt is in the full rule
+            "checks": ["summary_only"] + (["enforced_part_time"] if part_time else []), "time_confirmed": True,
             "points": positions(d.get("abstract") or ""), "url": d.get("html_url"),
         })
     return out
