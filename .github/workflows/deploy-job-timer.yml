@@ -1,0 +1,74 @@
+# Deploy the job timer (aws/job-timer) to AWS.
+# Runs on a push to main that changes the job's code, or by hand from the Actions tab.
+# Either way it waits for the required reviewer on the "aws" environment
+# before it signs in to AWS, so nothing deploys without approval.
+# No stored keys: GitHub signs in with a short-lived token (OIDC) and the
+# role in the repository variable AWS_DEPLOY_ROLE_ARN.
+name: Deploy job timer
+
+on:
+  push:
+    branches: [main]
+    paths: [aws/job-timer/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-job-timer
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python tests/job_timer_test.py
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-24.04
+    environment: aws
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-2
+      STACK: mwt-job-timer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build the code package
+        run: zip -qj9 "$RUNNER_TEMP/job-timer.zip" aws/job-timer/timer.py
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+          role-session-name: mwt-deploy-job-timer
+      - name: Upload the package
+        run: |
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          echo "CODE_BUCKET=mwt-artifacts-$account" >> "$GITHUB_ENV"
+          echo "CODE_KEY=job-timer/$GITHUB_SHA.zip" >> "$GITHUB_ENV"
+          aws s3 cp "$RUNNER_TEMP/job-timer.zip" "s3://mwt-artifacts-$account/job-timer/$GITHUB_SHA.zip" --only-show-errors
+      - name: Deploy the stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK" \
+            --template-file aws/job-timer/template.yaml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides CodeBucket="$CODE_BUCKET" CodeKey="$CODE_KEY"
+      # The first run may find late files and start the jobs; the second, after they finish, must find nothing wrong.
+      - name: Run twice and show the results
+        run: |
+          run() { aws lambda invoke --function-name mwt-job-timer --payload '{}' --cli-binary-format raw-in-base64-out "$RUNNER_TEMP/out.json" > /dev/null; cat "$RUNNER_TEMP/out.json"; echo; }
+          run; sleep 420; run
+          grep -q '"hourly rain"' "$RUNNER_TEMP/out.json"
+          if grep -q '"errorMessage"' "$RUNNER_TEMP/out.json"; then exit 1; fi
