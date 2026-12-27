@@ -7,7 +7,8 @@ Sources (all public, no keys):
     Sector New York area
 
 Each source is fetched on its own; a failed source is recorded in "sources" with its error and never stops the rest.
-Text is kept as published (in a readable case); nothing is invented. Times are ISO 8601 UTC where they can be parsed.
+Text is kept as published (in a readable case), without the names and phone numbers of people who reported something;
+nothing is invented. Times are ISO 8601 UTC where they can be parsed.
 Standard library only, so it runs on a plain GitHub Actions runner.
 """
 import html
@@ -54,6 +55,36 @@ def readable(text):
             t = re.sub(re.escape(w), w, t, flags=re.I)
         t = re.sub(r"\b(llnr|bnm|lnm|vhf|uscg|cotp|nws|nm)\b", lambda m: m.group(1).upper(), t)
     return t
+
+
+PHONE = r"(?:\+?1[-. ])?(?:\(\d{3}\)\s?|\b\d{3}[-. ]\s?)\d{3}[-. ]\d{4}\b"
+
+
+NARRATIVE = r"(\bNARRATIVE:?\s*)(.*?)(?=\s+\d{1,2}\.\s|$)"
+UNIT_WORK = r"DISESTABLISH|ESTABLISHED|RELOCAT|REPLACED|REMOVED"
+CONDITIONS = r"IMPROPER CHARACTERISTICS|EXTINGUISHED|MISSING|OFF STATION|DAMAGED|DESTROYED|SUBMERGED|SUNK|ADRIFT|WASHED ASHORE|STRUCK|LEANING"
+
+
+def short_narrative(field):
+    """The free-text "Narrative" line of a report holds whoever called it in, written any way at all, so it is not
+    published as it stands: only whether the report was verified, and the condition reported. Work by a Coast Guard
+    unit (buoys taken out for the winter) is kept whole."""
+    if re.search(UNIT_WORK, field, re.I):
+        return field
+    said = "Report not verified" if re.search(r"NOT\s+VERIFIED|UNVERIFIED", field, re.I) else "Report verified" if re.search(r"VERIFIED", field, re.I) else "Reported"
+    seen = list(dict.fromkeys(m.lower() for m in re.findall(CONDITIONS, field, re.I)))
+    return said + (": " + ", ".join(seen) if seen else "") + "."
+
+
+def without_people(text):
+    """The notice without who reported it or whom to phone: private names and numbers stay out of the published file.
+    The official notice, one tap away, still has them. Radio channels are kept."""
+    t = re.sub(NARRATIVE, lambda m: m.group(1) + short_narrative(m.group(2)), text or "", flags=re.I)
+    t = re.sub(r"\bPOC:?\s[^:]{0,60}?" + PHONE, "", t, flags=re.I)
+    t = re.sub(r"\b(?:REPORTED BY|R/S)\s[^:]{0,60}?" + PHONE, "Reported", t, flags=re.I)
+    t = re.sub(r"\bREPORTED BY\s+[^:.;/)]{1,60}?(?=\s*(?:/|\)|;|\.|NOT VERIFIED|\d{1,2}\.\s|$))", "Reported", t, flags=re.I)
+    t = re.sub(PHONE, "", t)
+    return re.sub(r"\s{2,}", " ", t).strip()
 
 
 def name_case(text):
@@ -288,14 +319,15 @@ def bnm():
             level = "urgent"
         elif kind == "bridge":
             level = "info"
+        public = without_people(desc)  # everything above is read from the full text; only this is published
         out.append({
             "id": "bnm:" + (num or link[-24:]),
             "source": "USCG " + sector, "kind": kind, "level": level,
             "number": f"BNM {num}" if num else None,
             "title": headline, "type": typ, "place": name_case(place) if place else None,
             "area": sector,
-            "summary": readable(desc)[:420],
-            "text": desc,
+            "summary": readable(public)[:420],
+            "text": public,
             "aids": [name_case(a) for a in aid_list][:30],
             "issued": iso(issued), "starts": iso(start), "ends": iso(end),
             "message_ends": iso(retired),
