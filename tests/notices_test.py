@@ -143,5 +143,27 @@ for words, want in [
 n = bnm([('SAFETY/EAST RIVER/ATON/SEC SNY BNM 0902-26', '2. Aid name: TEST LIGHT 3. LLNR: 27330 4. Narrative: Reported by PAT EXAMPLE 212-555-0142 5. TEST LIGHT (LLNR 27330) is reported extinguished. BT')], et(2026, 12, 26, 21))[0]
 check('published notice: no reporter, and what is wrong is kept', not any(w in json.dumps(n).upper() for w in ('PAT EXAMPLE', '555-0142')) and 'reported extinguished' in n['text'], n['text'])
 
+# --- 9. Titles that hid what a notice is (BNM 0616-26 and 0617-26, Dec 28)
+LIBERTY = ('SCHEDULED/NEW YORK, NY - HUDSON RIVER/MARINE EVENT/SEC SNY BNM 0616-26',
+           '1. NARRATIVE: SAFETY ZONE ENFORCEMENT, HUDSON RIVER IN THE VICINITY OF LIBERTY ISLAND 2. NEW YORK, NY - HUDSON RIVER – FIREWORKS '
+           'SAFETY ZONE – MARINERS ARE ADVISED THAT A SAFETY ZONE WILL BE ENFORCED A BARGE-BASED FIREWORKS DISPLAY, ON DECEMBER 31, 2026, FROM '
+           '11:15 PM UNTIL 01:30 A.M. THE FIREWORK BARGE WILL BE IN APPROXIMATE POSITION 40° 41’ 11.98” N, 74° 2’ 27.74” W AND THE SAFETY ZONE '
+           'ENCOMPASS ALL WATERS WITHIN A 2,000-FOOT RADIUS FROM THE BARGE, IN THE VICINITY OF SOUTHEAST OF LIBERTY ISLAND. VESSELS MAY NOT '
+           'ENTER, REMAIN IN, OR TRANSIT THROUGH THE SAFETY ZONE DURING THE ENFORCEMENT PERIOD UNLESS AUTHORIZED BY THE COAST GUARD CAPTAIN OF '
+           'THE PORT. 3. SECNY BROADCAST 30 MINUTES PRIOR TO, AND EVERY 15 MINUTES UNTIL COMPLETION. CANCEL AT//010700Z JAN 27// BT')
+n = bnm([LIBERTY], et(2026, 12, 28, 19))[0]
+check('Liberty Island: titled as fireworks, though its heading says only "safety zone"', n['title'] == 'Fireworks safety zone', n['title'])
+check('Liberty Island: hours, no entry and position', (when(n['starts']), when(n['ends']), n['no_entry'], n['points']) == ('Dec 31 11:15 PM', 'Jan 1 1:30 AM', True, [[40.68666, -74.04104]]), n)
+check('Liberty Island: its heading is kept', 'HUDSON RIVER IN THE VICINITY OF LIBERTY ISLAND 2.' in n['text'], n['text'][:120])
+named = LIBERTY[1].replace('LIBERTY ISLAND 2.', 'LIBERTY ISLAND REPORTED BY PAT EXAMPLE 2.')
+check('Liberty Island: a heading that names a person is not kept', 'EXAMPLE' not in bnm([(LIBERTY[0], named)], et(2026, 12, 28, 19))[0]['text'])
+check('a plain safety zone keeps its own title', bnm([zone('ON DECEMBER 31, 2026, FROM 8:00 PM UNTIL 9:00 PM.')], et(2026, 12, 28, 19))[0]['title'] == 'Safety zone')
+RARITAN = ('SAFETY/RARITAN RIVER, NJ /CLOSURE/SEC SNY BNM 0617-26',
+           'SAFETY BROADCAST NOTICE TO MARINERS 0617-26 SEC SNY BNM 0617-26 NJ - RARITAN RIVER 1. THE RARITAN RIVER DRAWBRIDGE IN THE RARITAN '
+           'RIVER WILL BE OOS DUE TO HIGH WINDS UNTIL FURTHER NOTICE. 2. ALL MARINERS ARE REQUESTED TO TRANSIT THE AREA WITH CAUTION. BT')
+n = bnm([RARITAN], et(2026, 12, 28, 19))[0]
+check('Raritan drawbridge: filed as a bridge, not marine work', (n['kind'], n['title'], n['level']) == ('bridge', 'Bridge', 'info'), (n['kind'], n['title'], n['level']))
+check('Raritan drawbridge: until cancelled', n['until_cancelled'] is True)
+
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)

@@ -62,6 +62,7 @@ PHONE = r"(?:\+?1[-. ])?(?:\(\d{3}\)\s?|\b\d{3}[-. ]\s?)\d{3}[-. ]\d{4}\b"
 
 NARRATIVE = r"(\bNARRATIVE:?\s*)(.*?)(?=\s+\d{1,2}\.\s|$)"
 UNIT_WORK = r"DISESTABLISH|ESTABLISHED|RELOCAT|REPLACED|REMOVED"
+ZONE_HEADING = r"(?:FIREWORKS? )?(?:SAFETY|SECURITY) ZONE ENFORCEMENT, (?:[A-Z]+ ){1,2}RIVER IN THE VICINITY OF (?:[A-Z]+ ){1,2}ISLAND\.?$"  # a heading, not a report: water and island only
 CONDITIONS = r"IMPROPER CHARACTERISTICS|EXTINGUISHED|MISSING|OFF STATION|DAMAGED|DESTROYED|SUBMERGED|SUNK|ADRIFT|WASHED ASHORE|STRUCK|LEANING"
 
 
@@ -69,7 +70,7 @@ def short_narrative(field):
     """The free-text "Narrative" line of a report holds whoever called it in, written any way at all, so it is not
     published as it stands: only whether the report was verified, and the condition reported. Work by a Coast Guard
     unit (buoys taken out for the winter) is kept whole."""
-    if re.search(UNIT_WORK, field, re.I):
+    if re.search(UNIT_WORK, field, re.I) or re.match(ZONE_HEADING, field.strip(), re.I):
         return field
     said = "Report not verified" if re.search(r"NOT\s+VERIFIED|UNVERIFIED", field, re.I) else "Report verified" if re.search(r"VERIFIED", field, re.I) else "Reported"
     seen = list(dict.fromkeys(m.lower() for m in re.findall(CONDITIONS, field, re.I)))
@@ -228,12 +229,13 @@ def message_end(text):
 
 
 NO_ENTRY = r"MAY NOT ENTER|NOT AUTHORIZED TO ENTER|(?:ENTRY|TRANSIT)\b[^.]{0,80}\b(?:PROHIBITED|NOT (?:PERMITTED|ALLOWED|AUTHORIZED))|NO VESSELS? (?:MAY|SHALL|WILL BE PERMITTED TO) ENTER"
-BRIDGE_SHUT = r"\bBRIDGE\b.*(?:DOWN POSITION|CLOSED POSITION|OUT OF SERVICE|\bOOS\b|\bSTUCK\b|INOPERABLE|UNABLE TO OPEN)"
+BRIDGE_SHUT = r"\b(?:DRAW)?BRIDGE\b.*(?:DOWN POSITION|CLOSED POSITION|OUT OF SERVICE|\bOOS\b|\bSTUCK\b|INOPERABLE|UNABLE TO OPEN)"
 
 
 def zone_title(text):
     """The zone's own name as the notice words it, such as "Fireworks safety zone", or None."""
-    m = re.search(r"\b(?:(FIREWORKS?)\s+)?(SAFETY|SECURITY)\s+ZONE\b", text or "", re.I)
+    named = r"\b(FIREWORKS?)\s+(SAFETY|SECURITY)\s+ZONE\b"  # a heading line can say only "safety zone"; the fuller name wins
+    m = re.search(named, text or "", re.I) or re.search(r"\b(SAFETY|SECURITY)\s+ZONE\b", text or "", re.I)
     return " ".join(w for w in m.groups() if w).lower().capitalize() + " zone" if m else None
 
 
