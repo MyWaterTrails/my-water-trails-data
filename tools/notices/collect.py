@@ -108,18 +108,21 @@ def dtg(text):
 
 
 def positions(text):
-    """Positions written as 40-34-22.20N, 074-01-08.25W or 40-17.183N, 073-38.287W -> [[lat, lon], ...]."""
+    """Positions written as 40-34-22.20N, 074-01-08.25W or 40-17.183N, 073-38.287W -> [[lat, lon], ...].
+    Minutes or seconds of 60 or more can't be real, so that position is left out and never guessed (BNM 0619-26: 40° 76’ 84” N)."""
     out = []
     for m in re.finditer(r"(\d{2})\s*°\s*(\d{1,2}(?:\.\d+)?)\s*['’]\s*(?:(\d{1,2}(?:\.\d+)?)\s*[\"”])?\s*N[,\s]+0?(\d{2,3})\s*°\s*(\d{1,2}(?:\.\d+)?)\s*['’]\s*(?:(\d{1,2}(?:\.\d+)?)\s*[\"”])?\s*W", text or ""):
         d1, m1, s1, d2, m2, s2 = m.groups()
         lat = int(d1) + float(m1) / 60 + (float(s1) / 3600 if s1 else 0)
         lon = -(int(d2) + float(m2) / 60 + (float(s2) / 3600 if s2 else 0))
-        out.append([round(lat, 5), round(lon, 5)])
+        if all(float(x or 0) < 60 for x in (m1, s1, m2, s2)):
+            out.append([round(lat, 5), round(lon, 5)])
     for m in re.finditer(r"(\d{2})-(\d{2}(?:\.\d+)?)(?:-(\d{2}(?:\.\d+)?))?\s*N[,\s]+0?(\d{2,3})-(\d{2}(?:\.\d+)?)(?:-(\d{2}(?:\.\d+)?))?\s*W", text or "", re.I):
         d1, m1, s1, d2, m2, s2 = m.groups()
         lat = int(d1) + float(m1) / 60 + (float(s1) / 3600 if s1 else 0)
         lon = -(int(d2) + float(m2) / 60 + (float(s2) / 3600 if s2 else 0))
-        out.append([round(lat, 5), round(lon, 5)])
+        if all(float(x or 0) < 60 for x in (m1, s1, m2, s2)):
+            out.append([round(lat, 5), round(lon, 5)])
     return out
 
 

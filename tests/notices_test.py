@@ -165,5 +165,15 @@ n = bnm([RARITAN], et(2026, 12, 28, 19))[0]
 check('Raritan drawbridge: filed as a bridge, not marine work', (n['kind'], n['title'], n['level']) == ('bridge', 'Bridge', 'info'), (n['kind'], n['title'], n['level']))
 check('Raritan drawbridge: until cancelled', n['until_cancelled'] is True)
 
+# --- 10. A printed position that can't be real (BNM 0619-26, Dec 29): 76 minutes and 84 seconds put a Weehawken zone 40 miles inland
+DRONES = ('SAFETY/HUDSON RIVER /MARINE EVENT/SEC SNY BNM 0619-26',
+          'NEW YORK, NY - HUDSON RIVER – DRONE DISPLAY SAFETY ZONE – MARINERS ARE ADVISED THAT A SAFETY ZONE WILL BE ENFORCED FOR A DRONE DISPLAY, ON '
+          'DECEMBER 31, 2026, FROM 11:15 PM UNTIL 11:45 PM. THE DRONE DISPLY WILL BE IN APPROXIMATE POSITION 40° 76’ 84” N, 74° 18’ 72” W (NAD 83) AND '
+          'THE SAFETY ZONE ENCOMPASS ALL WATERS WITHIN A 200 YARD RADIUS FROM THE SHORELINE, IN THE VICINITY OF WEEHAWKEN STATE PARK. VESSELS MAY NOT ENTER, REMAIN IN, OR TRANSIT THROUGH THE SAFETY ZONE.')
+n = bnm([DRONES], et(2026, 12, 29, 9))[0]
+check('drone display: an impossible position is left out, not guessed', n['points'] == [], n['points'])
+check('drone display: its water, hours and no entry stay', (n['place'], when(n['starts']), when(n['ends']), n['no_entry']) == ('Hudson River', 'Dec 31 11:15 PM', 'Dec 31 11:45 PM', True), n)
+check('60 seconds is not a position, 59.9 is', C.positions('40-41-60N, 074-02-10W') == [] and len(C.positions('40-41-59.9N, 074-02-10W')) == 1)
+
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)
