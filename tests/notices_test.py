@@ -129,5 +129,53 @@ check('two dates written out: read as written', (when(n['starts']), when(n['ends
 n = bnm([('SAFETY/EAST RIVER/HAZARD/SEC SNY BNM 0998-26', 'VESSELS MAY NOT ENTER THE WATERS NEAR THE PIER. BT')], et(2026, 12, 26, 21))[0]
 check('no entry without a zone name: flagged for a person', 'no_entry_not_in_title' in n['checks'], n['checks'])
 
+# --- 8. Names and phone numbers of people who reported something stay out of the published file (made-up people)
+for words, want in [
+    ('4. Narrative: Reported by PAT EXAMPLE 212-555-0142 5. TEST LIGHT is out.', '4. Narrative: Reported. 5. TEST LIGHT is out.'),
+    ('NARRATIVE: DISCREPANCY REPORTED BY CAPT PAT EXAMPLE 908-555-0142/ NOT VERIFIED 6. BUOY', 'NARRATIVE: Report not verified. 6. BUOY'),
+    ('4. NARRATIVE: REPORT NOT VERIFIED / HARBOR MASTER: PAT EXAMPLE, 5. BUOY 5 IS REPORTED MISSING.', '4. NARRATIVE: Report not verified. 5. BUOY 5 IS REPORTED MISSING.'),
+    ('NARRATIVE: PAT EXAMPLE REPORTED AIDS SHOWING IMPROPER CHARACTERISTICS (UNVERIFIED).', 'NARRATIVE: Report not verified: improper characteristics.'),
+    ('5. NARRATIVE: CG ANT EXAMPLE DISESTABLISHED TEST RIVER LB 95 (38385), TEST RIVER 104 (38415) 6. BNM', '5. NARRATIVE: CG ANT EXAMPLE DISESTABLISHED TEST RIVER LB 95 (38385), TEST RIVER 104 (38415) 6. BNM'),
+    ('REPORT NOT VERIFIED R/S TUG EXAMPLE 718-555-0142 6. BNM', 'REPORT NOT VERIFIED Reported 6. BNM'),
+    ('CAUTION. 8. POC: BM1 PAT EXAMPLE (845) 555-0142 9. HUDSON RIVER', 'CAUTION. 8. 9. HUDSON RIVER'),
+    ('Reported by Pat Not Verified', 'Reported Not Verified'),
+    ('CONTACT VTS NEW YORK ON VHF CHANNEL 14.', 'CONTACT VTS NEW YORK ON VHF CHANNEL 14.'),
+    ('POSITION 40-36.117N 074-00.800W (LLNR 37663.3) BNM SEC NY 0614-26', 'POSITION 40-36.117N 074-00.800W (LLNR 37663.3) BNM SEC NY 0614-26')]:
+    check('people: ' + want[:48], C.without_people(words) == want, C.without_people(words))
+n = bnm([('SAFETY/EAST RIVER/ATON/SEC SNY BNM 0902-26', '2. Aid name: TEST LIGHT 3. LLNR: 27330 4. Narrative: Reported by PAT EXAMPLE 212-555-0142 5. TEST LIGHT (LLNR 27330) is reported extinguished. BT')], et(2026, 12, 26, 21))[0]
+check('published notice: no reporter, and what is wrong is kept', not any(w in json.dumps(n).upper() for w in ('PAT EXAMPLE', '555-0142')) and 'reported extinguished' in n['text'], n['text'])
+
+# --- 9. Titles that hid what a notice is (BNM 0616-26 and 0617-26, Dec 28)
+LIBERTY = ('SCHEDULED/NEW YORK, NY - HUDSON RIVER/MARINE EVENT/SEC SNY BNM 0616-26',
+           '1. NARRATIVE: SAFETY ZONE ENFORCEMENT, HUDSON RIVER IN THE VICINITY OF LIBERTY ISLAND 2. NEW YORK, NY - HUDSON RIVER – FIREWORKS '
+           'SAFETY ZONE – MARINERS ARE ADVISED THAT A SAFETY ZONE WILL BE ENFORCED A BARGE-BASED FIREWORKS DISPLAY, ON DECEMBER 31, 2026, FROM '
+           '11:15 PM UNTIL 01:30 A.M. THE FIREWORK BARGE WILL BE IN APPROXIMATE POSITION 40° 41’ 11.98” N, 74° 2’ 27.74” W AND THE SAFETY ZONE '
+           'ENCOMPASS ALL WATERS WITHIN A 2,000-FOOT RADIUS FROM THE BARGE, IN THE VICINITY OF SOUTHEAST OF LIBERTY ISLAND. VESSELS MAY NOT '
+           'ENTER, REMAIN IN, OR TRANSIT THROUGH THE SAFETY ZONE DURING THE ENFORCEMENT PERIOD UNLESS AUTHORIZED BY THE COAST GUARD CAPTAIN OF '
+           'THE PORT. 3. SECNY BROADCAST 30 MINUTES PRIOR TO, AND EVERY 15 MINUTES UNTIL COMPLETION. CANCEL AT//010700Z JAN 27// BT')
+n = bnm([LIBERTY], et(2026, 12, 28, 19))[0]
+check('Liberty Island: titled as fireworks, though its heading says only "safety zone"', n['title'] == 'Fireworks safety zone', n['title'])
+check('Liberty Island: hours, no entry and position', (when(n['starts']), when(n['ends']), n['no_entry'], n['points']) == ('Dec 31 11:15 PM', 'Jan 1 1:30 AM', True, [[40.68666, -74.04104]]), n)
+check('Liberty Island: its heading is kept', 'HUDSON RIVER IN THE VICINITY OF LIBERTY ISLAND 2.' in n['text'], n['text'][:120])
+named = LIBERTY[1].replace('LIBERTY ISLAND 2.', 'LIBERTY ISLAND REPORTED BY PAT EXAMPLE 2.')
+check('Liberty Island: a heading that names a person is not kept', 'EXAMPLE' not in bnm([(LIBERTY[0], named)], et(2026, 12, 28, 19))[0]['text'])
+check('a plain safety zone keeps its own title', bnm([zone('ON DECEMBER 31, 2026, FROM 8:00 PM UNTIL 9:00 PM.')], et(2026, 12, 28, 19))[0]['title'] == 'Safety zone')
+RARITAN = ('SAFETY/RARITAN RIVER, NJ /CLOSURE/SEC SNY BNM 0617-26',
+           'SAFETY BROADCAST NOTICE TO MARINERS 0617-26 SEC SNY BNM 0617-26 NJ - RARITAN RIVER 1. THE RARITAN RIVER DRAWBRIDGE IN THE RARITAN '
+           'RIVER WILL BE OOS DUE TO HIGH WINDS UNTIL FURTHER NOTICE. 2. ALL MARINERS ARE REQUESTED TO TRANSIT THE AREA WITH CAUTION. BT')
+n = bnm([RARITAN], et(2026, 12, 28, 19))[0]
+check('Raritan drawbridge: filed as a bridge, not marine work', (n['kind'], n['title'], n['level']) == ('bridge', 'Bridge', 'info'), (n['kind'], n['title'], n['level']))
+check('Raritan drawbridge: until cancelled', n['until_cancelled'] is True)
+
+# --- 10. A printed position that can't be real (BNM 0619-26, Dec 29): 76 minutes and 84 seconds put a Weehawken zone 40 miles inland
+DRONES = ('SAFETY/HUDSON RIVER /MARINE EVENT/SEC SNY BNM 0619-26',
+          'NEW YORK, NY - HUDSON RIVER – DRONE DISPLAY SAFETY ZONE – MARINERS ARE ADVISED THAT A SAFETY ZONE WILL BE ENFORCED FOR A DRONE DISPLAY, ON '
+          'DECEMBER 31, 2026, FROM 11:15 PM UNTIL 11:45 PM. THE DRONE DISPLY WILL BE IN APPROXIMATE POSITION 40° 76’ 84” N, 74° 18’ 72” W (NAD 83) AND '
+          'THE SAFETY ZONE ENCOMPASS ALL WATERS WITHIN A 200 YARD RADIUS FROM THE SHORELINE, IN THE VICINITY OF WEEHAWKEN STATE PARK. VESSELS MAY NOT ENTER, REMAIN IN, OR TRANSIT THROUGH THE SAFETY ZONE.')
+n = bnm([DRONES], et(2026, 12, 29, 9))[0]
+check('drone display: an impossible position is left out, not guessed', n['points'] == [], n['points'])
+check('drone display: its water, hours and no entry stay', (n['place'], when(n['starts']), when(n['ends']), n['no_entry']) == ('Hudson River', 'Dec 31 11:15 PM', 'Dec 31 11:45 PM', True), n)
+check('60 seconds is not a position, 59.9 is', C.positions('40-41-60N, 074-02-10W') == [] and len(C.positions('40-41-59.9N, 074-02-10W')) == 1)
+
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)

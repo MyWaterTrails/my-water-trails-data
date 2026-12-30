@@ -35,6 +35,7 @@ Both use the existing SNS topic `mwt-operations-alerts`.
 - Not yet tested: whether the Coast Guard's feed (GovDelivery) answers requests from AWS. The last step of the deploy
   runs the job once and fails if it does not.
 
-The app does not read this file yet. The GitHub job keeps running and publishes to `notices-data` as before.
+The app reads this file first (`src/data/uscg.js` in my-water-trails). When it is missing or more than an hour old, the app
+uses the newer of this file and the GitHub copy. The GitHub job keeps running and publishes to `notices-data` as before.
 
-To undo: delete the stack `mwt-notices`. Nothing else depends on it.
+To undo: delete the stack `mwt-notices`. The app then uses the GitHub copy.

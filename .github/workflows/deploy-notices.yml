@@ -3,7 +3,8 @@
 # Either way it waits for the required reviewer on the "aws" environment
 # before it signs in to AWS, so nothing deploys without approval.
 # No stored keys: GitHub signs in with a short-lived token (OIDC) and the
-# role in the repository variable AWS_DEPLOY_ROLE_ARN.
+# role in the repository secret AWS_DEPLOY_ROLE_ARN. Logs here are public, so the account
+# number and the bucket named after it are masked before anything can print them.
 name: Deploy notices job
 
 on:
@@ -41,6 +42,16 @@ jobs:
       AWS_REGION: us-east-2
       STACK: mwt-notices
     steps:
+      - name: Keep the AWS account number out of the public log
+        env:
+          ROLE: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          if [[ ! "$ROLE" =~ ^arn:aws:iam::([0-9]{12}):role/[^[:space:]]+$ ]]; then
+            echo "The secret AWS_DEPLOY_ROLE_ARN is missing or is not a role address, so nothing was deployed."
+            exit 1
+          fi
+          echo "::add-mask::mwt-artifacts-${BASH_REMATCH[1]}"
+          echo "::add-mask::${BASH_REMATCH[1]}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -49,7 +60,8 @@ jobs:
         run: aws/notices/build_package.sh "$RUNNER_TEMP/notices.zip"
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          mask-aws-account-id: true
           aws-region: us-east-2
           role-session-name: mwt-deploy-notices
       - name: Upload the package
