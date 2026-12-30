@@ -386,6 +386,7 @@ def bnm():
         if own and own in listed:
             continue  # some notices are sent to both feeds
         listed.add(own)
+        home = own[0] if own and own[0] in BNM_FEEDS else sector  # the sector that wrote it, whichever feed it came in
         full = title + " " + desc
         parts = [p.strip() for p in title.split("/")]
         typ = BNM_TYPES.get(parts[2].lower()) if len(parts) >= 4 else None
@@ -440,10 +441,10 @@ def bnm():
         public = without_people(desc)  # everything above is read from the full text; only this is published
         out.append({
             "id": "bnm:" + (("" if own[0] == "Sector New York" else own[0].replace("Sector ", "").replace(" ", "-").lower() + ":") + num if num else link[-24:]),
-            "source": "USCG " + sector, "kind": kind, "level": level,
+            "source": "USCG " + home, "kind": kind, "level": level,
             "number": f"BNM {num}" if num else None,
             "title": headline, "type": typ, "place": name_case(place) if place else None,
-            "area": sector,
+            "area": home,
             "summary": readable(public)[:420],
             "text": public,
             "aids": [name_case(a) for a in aid_list][:30],

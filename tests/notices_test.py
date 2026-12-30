@@ -198,6 +198,7 @@ for words in ('1. CANCEL BNM SEC-0603-26 130244Z DEC 2026', '1. CANCEL SEC SNY B
         check(f'cancelled, {title[:6].lower()} heading: ' + words[:44], got == ['BNM 0009-27'], got)
 both = LIS('0264-26')
 check('a notice sent to both feeds is listed once', sectors([NY('0001-27'), both], [both], day) == ['BNM 0001-27', 'BNM 0264-26'], sectors([NY('0001-27'), both], [both], day))
+check('and it keeps the name of the sector that wrote it', [x['area'] for x in C.bnm()] == ['Sector New York', 'Sector Long Island Sound'], [x['area'] for x in C.bnm()])
 check('a cancellation in its own feed also ends the copy in the other', sectors([NY('0001-27'), both], [both, ('CANCELLATION/SEC LIS BNM 0264-26', '1. CANCEL SEC LIS BNM 0264-26 BT')], day) == ['BNM 0001-27'])
 sectors([NY('0004-27')], [LIS('0004-27')], day)
 check('the same number in both sectors: two notices, two ids', sorted(x['id'] for x in C.bnm()) == ['bnm:0004-27', 'bnm:long-island-sound:0004-27'], [x['id'] for x in C.bnm()])
