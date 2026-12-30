@@ -14,6 +14,7 @@ Standard library only, so it runs on a plain GitHub Actions runner and in AWS La
 """
 import html
 import json
+import math
 import re
 import sys
 import urllib.parse
@@ -26,6 +27,7 @@ from zoneinfo import ZoneInfo
 ET_TZ = ZoneInfo("America/New_York")
 NOW = datetime.now(timezone.utc)
 KEEP_OPEN_DAYS = 60  # notices with no end date are dropped after this; the feed has no cancellation for every one
+OVERNIGHT = timedelta(hours=12)  # one date with an end before its start is the next morning, never later than this
 UNSURE_KEEP = timedelta(hours=24)  # a notice whose hours could not be read stays this long after its message is retired
 
 UA = {"User-Agent": "MyWaterTrails notices collector (github.com/MyWaterTrails/my-water-trails-data)", "Accept": "*/*"}
@@ -127,6 +129,55 @@ def positions(text):
     return out
 
 
+# Named places and waters, to check a printed position against the notice's own words. Rough on purpose: a position within
+# PLACE_MI of the place, or WATER_MI of the water, fits. A slip in the degrees is 50 miles or more, so a wide net costs nothing;
+# a tight one would drop good positions (BNM 0589-26, a live fire exercise 3 miles from Execution Rocks). Only for that check:
+# nothing is ever placed from this list.
+PLACE_MI, WATER_MI = 5, 3
+PLACES = [
+    (r"liberty island|statue of liberty", [(40.689, -74.045)]), (r"ellis island", [(40.699, -74.040)]), (r"governors island", [(40.689, -74.017)]),
+    (r"the battery\b|battery park", [(40.702, -74.016)]), (r"chelsea|chelsa", [(40.747, -74.010)]), (r"lincoln tunnel", [(40.763, -74.012)]),
+    (r"holland tunnel", [(40.728, -74.020)]), (r"weehawken", [(40.766, -74.018)]), (r"hoboken", [(40.744, -74.025)]), (r"jersey city", [(40.716, -74.033)]),
+    (r"yonkers", [(40.936, -73.905)]), (r"cuomo|tappan zee|tarrytown", [(41.071, -73.880)]), (r"poughkeepsie|mid[- ]hudson bridge", [(41.703, -73.945)]),
+    (r"la ?guardia|bowery bay", [(40.779, -73.880)]), (r"roosevelt island", [(40.761, -73.951)]), (r"coney island", [(40.572, -73.985)]),
+    (r"execution rocks", [(40.878, -73.738)]), (r"kings point|stepping ?stone", [(40.820, -73.762)]), (r"glen island", [(40.888, -73.780)]),
+    (r"sandy hook", [(40.470, -74.010)]),
+]
+WATERS = [
+    (r"hudson river", [(40.660, -74.045), (40.700, -74.021), (40.757, -74.008), (40.853, -73.955), (40.950, -73.900), (41.070, -73.885), (41.170, -73.920), (41.280, -73.950),
+                       (41.390, -73.955), (41.500, -74.000), (41.700, -73.945), (41.930, -73.965), (42.220, -73.860), (42.450, -73.790), (42.640, -73.755), (42.750, -73.690)]),
+    (r"east river", [(40.702, -74.003), (40.712, -73.975), (40.745, -73.965), (40.776, -73.941), (40.795, -73.915), (40.800, -73.830), (40.800, -73.790)]),
+    (r"harlem river", [(40.800, -73.930), (40.842, -73.931), (40.878, -73.925)]), (r"newtown creek", [(40.737, -73.955), (40.716, -73.924)]),
+    (r"upper bay", [(40.620, -74.050), (40.700, -74.021)]), (r"kill van kull", [(40.650, -74.080), (40.643, -74.134)]),
+    (r"newark bay", [(40.651, -74.149), (40.720, -74.110)]), (r"arthur kill", [(40.500, -74.255), (40.578, -74.211), (40.640, -74.200)]),
+    (r"raritan river", [(40.490, -74.270), (40.500, -74.400)]), (r"jamaica bay", [(40.575, -73.880), (40.600, -73.820), (40.640, -73.830)]),
+]
+NEAR_WORDS = r"\b(?:in\s+(?:the\s+)?vicinity\s+of|ivo(?:\s+of)?|near)\s+([^.;:()]{3,60})"
+
+
+def miles_to(point, line):
+    """Miles from a position to the nearest part of a line of positions. Flat, which is exact enough for a few miles."""
+    kx = 69.17 * math.cos(math.radians(point[0]))
+    pts = [((lon - point[1]) * kx, (lat - point[0]) * 69.05) for lat, lon in line]
+    best = min(math.hypot(x, y) for x, y in pts)
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        dx, dy = x2 - x1, y2 - y1
+        k = max(0, min(1, -(x1 * dx + y1 * dy) / ((dx * dx + dy * dy) or 1)))
+        best = min(best, math.hypot(x1 + k * dx, y1 + k * dy))
+    return best
+
+
+def fits_place(points, place, text):
+    """True when a printed position is where the notice says it is, False when it is not (BNM 0599-26: Liberty Island, one degree
+    too far north), None when the notice names no place on the list. The place named wins over the name of a long river."""
+    said = " ".join([place or ""] + re.findall(NEAR_WORDS, text or "", re.I))
+    for table, words, limit in ((PLACES, said, PLACE_MI), (WATERS, place or "", WATER_MI), (WATERS, text or "", WATER_MI)):
+        named = [line for pattern, line in table if re.search(pattern, words, re.I)]
+        if named:
+            return any(miles_to(p, line) <= limit for p in points for line in named)
+    return None
+
+
 def bnm_kind(text):
     t = (text or "").upper()
     if "SECURITY ZONE" in t or "SAFETY ZONE" in t:
@@ -169,6 +220,9 @@ def iso(dt):
 
 DATE = r"([A-Z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})"
 CLOCK = r"(\d{1,2}(?::\d{2})?)\s*([AP])\.?\s*M\b\.?"
+MIL = r"(\d{4})\s*(?:LOCAL|LCL|L|HRS?|HOURS)\b"  # 1600L, 0900 LOCAL: New York time
+MIL_DATE = r"(\d{1,2})\s?([A-Z]{3,9})\s?(\d{4}|\d{2})\b"  # 25SEP26, 03DECEMBER2026
+HOURS_IN = r"(?:" + CLOCK + "|" + MIL + ")"
 UNTIL = r"\s+(?:UNTIL|TO|THROUGH)\s+(?:APPROXIMATELY\s+)?"
 
 
@@ -180,19 +234,29 @@ def local(mon, day, year, clock, ap):
     return datetime(int(year), MONTHS[mon[:3].upper()], int(day), int(h) % 12 + (12 if ap.upper() == "P" else 0), int(mi or 0), tzinfo=ET_TZ)
 
 
+def military(day, mon, year, hhmm):
+    """25SEP26 and 1100: New York time. 2400 is the end of that day. Raises like local() for anything that is not a time."""
+    y = int(year) + (2000 if len(year) == 2 else 0)
+    d = datetime(y, MONTHS[mon[:3].upper()], int(day), 0 if hhmm == "2400" else int(hhmm[:2]), int(hhmm[2:]), tzinfo=ET_TZ)
+    return d + timedelta(days=1) if hhmm == "2400" else d
+
+
 def event_window(text):
     """The hours a notice says it is in force, New York time: (start, end, problem).
 
-    Reads three ways the Coast Guard writes them:
+    Reads these ways the Coast Guard writes them:
       ON DECEMBER 31, 2026, FROM 11:59 PM UNTIL 12:30 AM          one date; an end at or before the start is the next day
       from 1:00 a.m. to 8:00 p.m. on December 24, 2026            the same, with the date last
       FROM 8:00 PM ON DECEMBER 30, 2026 UNTIL 2:00 AM ON DECEMBER 31, 2026   both dates written out
+      ON OCTOBER 14, 2026, BETWEEN 6:45 P.M. AND 7:15 P.M.        one date
+      FROM 25SEP26 AT 1100L TO 29SEP26 AT 1000L, FROM 1600L 24SEP26 UNTIL 1700L ON 25SEP26   military time, both dates
+      AT APPROX 0900 LOCAL UNTIL APPROX 1300 LOCAL ON 03DECEMBER2026   military time, one date
 
     problem is None, or says why the hours cannot be relied on: "time_not_read" (the text gives hours in a way not listed
     here), "end_before_start" (both dates written out, but in the wrong order), "more_than_one_time" (several windows or
     dates; only one could be shown). With a problem, start and end are both None: hours are never guessed.
     """
-    t = re.sub(r"\s+", " ", text or "")
+    t = re.sub(r"\s+", " ", re.sub(r"CANCEL\s*AT\s*//?[^/]*//", " ", text or "", flags=re.I))  # when the message is retired is not an hour of the event
     found, used = [], set()
     try:
         for m in re.finditer(DATE + r",?\s+FROM\s+(?:APPROXIMATELY\s+)?" + CLOCK + UNTIL + CLOCK + r"(?!\s+ON\s+[A-Z]{3,9}\.?\s+\d)", t, re.I):
@@ -204,10 +268,21 @@ def event_window(text):
         for m in re.finditer(r"FROM\s+(?:APPROXIMATELY\s+)?" + CLOCK + r",?\s+ON\s+(?:[A-Z]+DAY,?\s+)?" + DATE + r",?" + UNTIL + CLOCK + r",?\s+ON\s+(?:[A-Z]+DAY,?\s+)?" + DATE, t, re.I):
             t1, ap1, mo1, d1, y1, t2, ap2, mo2, d2, y2 = m.groups()
             found.append((local(mo1, d1, y1, t1, ap1), local(mo2, d2, y2, t2, ap2), False))
+        for m in re.finditer(DATE + r",?\s+BETWEEN\s+(?:APPROXIMATELY\s+)?" + CLOCK + r"\s+AND\s+(?:APPROXIMATELY\s+)?" + CLOCK + r"(?!\s+EACH)", t, re.I):
+            mon, day, year, t1, ap1, t2, ap2 = m.groups()
+            found.append((local(mon, day, year, t1, ap1), local(mon, day, year, t2, ap2), True))
+        at = r"(?:" + MIL_DATE + r"\s+(?:AT\s+)?" + MIL + "|" + MIL + r"\s+(?:ON\s+)?" + MIL_DATE + ")"
+        both = lambda g: military(*g[:4]) if g[0] else military(*g[5:8], g[4])
+        for m in re.finditer(r"(?:FROM|BEGINNING(?:\s+AT)?)\s+" + at + r"\s+(?:UNTIL|TO|THROUGH)\s+" + at, t, re.I):
+            g = m.groups()
+            found.append((both(g[:8]), both(g[8:]), False))
+        for m in re.finditer(r"(?:AT|FROM)\s+(?:APPROX(?:IMATELY)?\.?\s+)?" + MIL + r"\s+(?:UNTIL|TO)\s+(?:APPROX(?:IMATELY)?\.?\s+)?" + MIL + r"\s+ON\s+" + MIL_DATE, t, re.I):
+            t1, t2, day, mon, year = m.groups()
+            found.append((military(day, mon, year, t1), military(day, mon, year, t2), True))
     except (KeyError, ValueError):
         return None, None, "time_not_read"
     if not found:
-        return None, None, "time_not_read" if re.search(CLOCK, t, re.I) else None
+        return None, None, "time_not_read" if re.search(HOURS_IN, t, re.I) else None
     if len({(s, e) for s, e, _ in found}) > 1:
         return None, None, "more_than_one_time"
     start, end, one_date = found[0]
@@ -215,6 +290,8 @@ def event_window(text):
         if not one_date:
             return None, None, "end_before_start"
         end += timedelta(days=1)
+        if end - start > OVERNIGHT:  # "between 7:00 P.M. and 12:00 P.M." (BNM 0533-26): a slip, not a night
+            return None, None, "time_not_read"
     for mon, day, year in re.findall(DATE, t, re.I):
         try:
             used.add(datetime(int(year), MONTHS[mon[:3].upper()], int(day)).date())
@@ -232,7 +309,7 @@ def message_end(text):
     return datetime.fromisoformat(d.replace("Z", "+00:00")) if d else None
 
 
-NO_ENTRY = r"MAY NOT ENTER|NOT AUTHORIZED TO ENTER|(?:ENTRY|TRANSIT)\b[^.]{0,80}\b(?:PROHIBITED|NOT (?:PERMITTED|ALLOWED|AUTHORIZED))|NO VESSELS? (?:MAY|SHALL|WILL BE PERMITTED TO) ENTER"
+NO_ENTRY = r"MAY NOT ENTER|NOT AUTHORIZED TO ENTER|NO VESSEL (?:TRANSITS?|TRAFFIC|ENTRY)\b[^.]{0,40}\b(?:PERMITTED|ALLOWED|AUTHORIZED)|(?:ENTRY|TRANSIT)\b[^.]{0,80}\b(?:PROHIBITED|NOT (?:PERMITTED|ALLOWED|AUTHORIZED))|NO VESSELS? (?:MAY|SHALL|WILL BE PERMITTED TO) ENTER"
 BRIDGE_SHUT = r"\b(?:DRAW)?BRIDGE\b.*(?:DOWN POSITION|CLOSED POSITION|OUT OF SERVICE|\bOOS\b|\bSTUCK\b|INOPERABLE|UNABLE TO OPEN)"
 
 
@@ -245,6 +322,22 @@ def zone_title(text):
 
 BNM_TYPES = {"aton": "Aid to navigation", "bridge": "Bridge", "marine event": "Marine event", "security": "Security zone",
              "hazard": "Hazard", "safety zone": "Safety zone", "pollution": "Pollution", "dredging": "Dredging"}
+
+
+BNM_ID = r"(?:\b(SEC\s*[A-Z]{2,4}|CGD[- ]?[A-Z]{2}|CCGD\d+)\s+)?BNM\s*(?:SEC[- ]*)?((?:SNY|NY|S?LIS)\b)?[- ]*(\d{3,4}-\d{2})"
+CANCELS = r"\bCANCEL\s+(?:THE\s+)?((?:SEC[- ]*[A-Z]{2,4}\s+|CGD[- ]?[A-Z]{2}\s+)?BNM\s*(?:SEC[- ]*)?(?:(?:SNY|NY|S?LIS)\b)?[- ]*\d{3,4}-\d{2})"
+OFFICES = {"SNY": "Sector New York", "NY": "Sector New York", "LIS": "Sector Long Island Sound", "SLIS": "Sector Long Island Sound"}
+UPDATE = r"^UPDATE\b.*?(?:\bUPDATE-(\d+))?\s*$"
+
+
+def notice_id(words, sector):
+    """(office, number) for a notice: "SEC LIS BNM 0318-26" is Long Island Sound's 0318-26. When the words name no office, it is
+    the one whose feed they came in. None without a number."""
+    m = re.search(BNM_ID, words or "", re.I)
+    if not m:
+        return None
+    said = re.sub(r"^SEC\s*", "", (m.group(1) or m.group(2) or "").upper())
+    return OFFICES.get(said, said or sector), m.group(3)
 
 
 def bnm():
@@ -264,22 +357,36 @@ def bnm():
                 issued = None
             raw.append((sector, url, title, desc, (it.findtext("link") or "").strip(), issued))
 
-    # Cancellations name the notice they cancel; drop both.
-    cancelled = set()
-    for _, _, title, desc, _, _ in raw:
-        full = title + " " + desc
-        if re.match(r"cancel", title, re.I) or re.search(r"\bCANCEL\s+(?:SEC\s*SNY\s*|SEC[- ]?NY\s*)?BNM", desc, re.I):
-            for n in re.findall(r"BNM\s*(?:SEC[- ]?)?(\d{3,4}-\d{2})", full, re.I):
-                cancelled.add(n)
+    # A cancellation names the notice it cancels; drop both. Each sector numbers its own notices, and starts again every January,
+    # so the same number is a different notice in the other sector. A notice named only as the replacement ("SUPERCEDED BY:
+    # BNM 0300-26") stays, and so does one that only says when it will be cancelled (BNM 0549-26, a bridge closed for 24 hours).
+    # An update ("... BNM 0152-26 UPDATE-1") takes the place of the notice with its number.
+    cancelled, updated = set(), {}
+    for sector, _, title, desc, _, _ in raw:
+        own = notice_id(title, sector) or notice_id(desc, sector)
+        gone = [notice_id(title, sector)] if re.match(r"cancel", title, re.I) else []
+        gone += [notice_id(c, own[0] if own else sector) for c in re.findall(CANCELS, desc, re.I)]
+        ends_later = not re.match(r"cancel", title, re.I) and not re.match(r"\W*(?:SUBJ:?[^.]*?)?(?:\d\.\s*)?CANCEL\b", desc, re.I)
+        cancelled.update(g for g in gone if g and not (ends_later and g == own))
+        u = re.search(UPDATE, title, re.I)
+        if u and own:
+            updated[own] = max(updated.get(own, 0), int(u.group(1) or 1))
 
-    out = []
+    out, listed = [], set()
     for sector, url, title, desc, link, issued in raw:
         if re.match(r"cancel", title, re.I):
             continue
-        num = re.search(r"BNM\s*(?:SEC[- ]?(?:NY\s*)?)?(\d{3,4}-\d{2})", title + " " + desc, re.I)
-        num = num.group(1) if num else None
-        if num in cancelled:
+        own = notice_id(title, sector) or notice_id(desc, sector)
+        num = own and own[1]
+        if own in cancelled:
             continue
+        u = re.search(UPDATE, title, re.I)
+        if (int(u.group(1) or 1) if u else 0) < updated.get(own, 0):
+            continue  # an update with this number is in the list
+        if own and own in listed:
+            continue  # some notices are sent to both feeds
+        listed.add(own)
+        home = own[0] if own and own[0] in BNM_FEEDS else sector  # the sector that wrote it, whichever feed it came in
         full = title + " " + desc
         parts = [p.strip() for p in title.split("/")]
         typ = BNM_TYPES.get(parts[2].lower()) if len(parts) >= 4 else None
@@ -322,6 +429,10 @@ def bnm():
             checks.append("no_entry_not_in_title")
         if kind == "zone" and not start and not problem:
             checks.append("no_hours_given")
+        points = positions(full)
+        if points and fits_place(points, place, desc) is False:
+            points = []  # the notice's place and its position disagree: neither is guessed, and the card says so
+            checks.append("position_not_at_place")
         level = "advisory"
         if kind == "zone" and start and start <= NOW < end:
             level = "urgent"
@@ -329,11 +440,11 @@ def bnm():
             level = "info"
         public = without_people(desc)  # everything above is read from the full text; only this is published
         out.append({
-            "id": "bnm:" + (num or link[-24:]),
-            "source": "USCG " + sector, "kind": kind, "level": level,
+            "id": "bnm:" + (("" if own[0] == "Sector New York" else own[0].replace("Sector ", "").replace(" ", "-").lower() + ":") + num if num else link[-24:]),
+            "source": "USCG " + home, "kind": kind, "level": level,
             "number": f"BNM {num}" if num else None,
             "title": headline, "type": typ, "place": name_case(place) if place else None,
-            "area": sector,
+            "area": home,
             "summary": readable(public)[:420],
             "text": public,
             "aids": [name_case(a) for a in aid_list][:30],
@@ -341,8 +452,8 @@ def bnm():
             "message_ends": iso(retired),
             "until_cancelled": end is None and retired is None,
             "no_entry": no_entry,
-            "checks": checks, "time_confirmed": not (set(checks) - {"message_ends_before_event", "no_entry_not_in_title"}),
-            "points": positions(full), "url": link or url,
+            "checks": checks, "time_confirmed": not (set(checks) - {"message_ends_before_event", "no_entry_not_in_title", "position_not_at_place"}),
+            "points": points, "url": link or url,
         })
     return out
 
