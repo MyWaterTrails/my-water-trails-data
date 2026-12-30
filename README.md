@@ -25,6 +25,10 @@ the message; it is never used as the end of the event. When the hours cannot be 
 are empty, `time_confirmed` is false, `checks` says why, and the notice stays in the file with its original text.
 `checks` can also hold points for a person to look at. Checks: `python3 tests/notices_test.py`.
 
+A printed position that is far from the place the notice names is left out, and `checks` says `position_not_at_place`.
+Each Coast Guard sector numbers its own notices and starts again in January, so a cancellation only ends a notice of the
+same sector, and the ids of Long Island Sound notices carry the sector's name.
+
 Names and phone numbers of people who reported something are left out of the file. The free-text "Narrative" line of a
 report is cut to whether it was verified and what was wrong. The official notice still has the full text.
 

@@ -177,5 +177,68 @@ check('drone display: an impossible position is left out, not guessed', n['point
 check('drone display: its water, hours and no entry stay', (n['place'], when(n['starts']), when(n['ends']), n['no_entry']) == ('Hudson River', 'Dec 31 11:15 PM', 'Dec 31 11:45 PM', True), n)
 check('60 seconds is not a position, 59.9 is', C.positions('40-41-60N, 074-02-10W') == [] and len(C.positions('40-41-59.9N, 074-02-10W')) == 1)
 
+# --- 11. Found by running the rules over 174 past notices, Sep 2 to Dec 29, 2026: errors no card admitted to
+def sectors(ny, lis, now):
+    """The same as bnm(), with a list for each sector's feed."""
+    def feed(notices): return '<rss><channel>' + ''.join(f'<item><title>{C.html.escape(t)}</title><description>{C.html.escape(x)}</description><link>https://example.test/{i}</link><pubDate>Wed, 23 Dec 2026 12:25:43 +0000</pubDate></item>' for i, (t, x) in enumerate(notices)) + '</channel></rss>'
+    C.NOW = now
+    C.get = lambda url, timeout=30: feed(ny if '379' in url else lis).encode()
+    return [n['number'] for n in C.bnm()]
+NY = lambda n, x='BUOY 1 LLNR: 37500 IS REPORTED MISSING. BT': (f'SAFETY/NEWARK BAY/ATON/SEC SNY BNM {n}', x)
+LIS = lambda n, x='BUOY 2 LLNR: 24020 IS REPORTED MISSING. BT': (f'SAFETY/NEW HAVEN HARBOR/ATON/SEC LIS BNM {n}', x)
+day = et(2026, 12, 26, 21)
+check('cancelled in its own sector', sectors([NY('0004-27'), ('CANCELLATION/SEC SNY BNM 0004-27', '1. CANCEL SEC SNY BNM 0004-27 BT'), NY('0005-27')], [LIS('0009-27')], day) == ['BNM 0005-27', 'BNM 0009-27'])
+check('a cancellation in one sector leaves the same number in the other', sectors([NY('0004-27')], [LIS('0009-27'), ('CANCELLATION/SEC LIS BNM 0004-27', '1. CANCEL SEC LIS BNM 0004-27 BT')], day) == ['BNM 0004-27', 'BNM 0009-27'])
+check('both ways round', sectors([NY('0008-27'), ('CANCELLATION/SEC SNY BNM 0009-27', '1. CANCEL SEC SNY BNM 0009-27 BT')], [LIS('0009-27')], day) == ['BNM 0008-27', 'BNM 0009-27'])
+swap = ('SAFETY/LONG ISLAND/ATON/SEC LIS BNM 0297-26', '1. CANCEL SEC LIS BNM 0297-26 DTG 290428Z NOV 26 A. AID NAME: BELLPORT BAY LIGHTED BUOY 1 B. LLNR: 30130 C. SUPERCEDED BY: BNM 0300-26: DAVIS PARK ENTRANCE LIGHTED BUOY 1 (LLNR 29955) D. COMMENTS: BT')
+check('the notice that replaces a cancelled one stays (BNM 0300-26)', sectors([NY('0001-27')], [LIS('0300-26'), LIS('0297-26'), swap], day) == ['BNM 0001-27', 'BNM 0300-26'], sectors([NY('0001-27')], [LIS('0300-26'), LIS('0297-26'), swap], day))
+for words in ('1. CANCEL BNM SEC-0603-26 130244Z DEC 2026', '1. CANCEL SEC SNY BNM 0603-26 DTG 130244Z DEC 26', '1. CANCEL BNM 0603-26', 'SUBJ: CANCELLATION 1. Cancel BNM SEC NY 0603-26 130244Z DEC 26', '1.NJ TRANSIT SAYS THE DRAWBRIDGE IS BACK IN SERVICE. 2. CANCEL SEC SNY BNM 0603-26 DTG 130244Z DEC 26'):
+    for title in ['CANCELLATION/SEC SNY BNM 0603-26'] + ([] if 'NJ TRANSIT' in words else ['SAFETY/NY/ATON/SEC SNY BNM 0603-26']):
+        got = sectors([NY('0603-26'), (title, words)], [LIS('0009-27')], day)
+        check(f'cancelled, {title[:6].lower()} heading: ' + words[:44], got == ['BNM 0009-27'], got)
+both = LIS('0264-26')
+check('a notice sent to both feeds is listed once', sectors([NY('0001-27'), both], [both], day) == ['BNM 0001-27', 'BNM 0264-26'], sectors([NY('0001-27'), both], [both], day))
+check('a cancellation in its own feed also ends the copy in the other', sectors([NY('0001-27'), both], [both, ('CANCELLATION/SEC LIS BNM 0264-26', '1. CANCEL SEC LIS BNM 0264-26 BT')], day) == ['BNM 0001-27'])
+sectors([NY('0004-27')], [LIS('0004-27')], day)
+check('the same number in both sectors: two notices, two ids', sorted(x['id'] for x in C.bnm()) == ['bnm:0004-27', 'bnm:long-island-sound:0004-27'], [x['id'] for x in C.bnm()])
+SHUT = ('SAFETY/RARITAN RIVER, NEW JERSEY /BRIDGE/SEC SNY BNM 0549-26', 'SAFETY BROADCAST NOTICE TO MARINERS CANCELLATION 0549-26 1. BNM SEC-0549-26 NJ-RARITAN RIVER. THE RARITAN RIVER DRAW BRIDGE WILL BE CLOSED FOR 24 HOURS '
+        'BEGINNING AT 2359 LCL 27DEC26 UNTIL 2359 LCL 28DEC26. 2. CANCEL SEC SNY BNM 0549-26 DTG 290359Z DEC 26. CANCEL AT//290459Z DEC 26// BT')
+r = bnm([SHUT], day)
+check('a bridge that says when its notice will be cancelled is still listed (BNM 0549-26)', len(r) == 1 and (when(r[0]['starts']), when(r[0]['ends'])) == ('Dec 27 11:59 PM', 'Dec 28 11:59 PM'), r)
+up = lambda k: (f'UPDATE/NEWARK BAY/ATON/SEC SNY BNM 0004-27 UPDATE-{k}', f'BUOY 1 LLNR: 37500 IS REPORTED OFF STATION, UPDATE {k}. BT')
+C.NOW = day; r = bnm([NY('0004-27'), up(1), up(2)], day)
+check('an update takes the place of the notice it updates', len(r) == 1 and 'UPDATE 2' in r[0]['text'], [x['text'] for x in r])
+check('a cancelled notice takes its update with it', sectors([NY('0004-27'), up(1), ('CANCELLATION/SEC SNY BNM 0004-27', '1. CANCEL SEC SNY BNM 0004-27 BT')], [LIS('0009-27')], day) == ['BNM 0009-27'])
+
+LIB = lambda pos: ('SAFETY/NEW YORK, NY – LIBERTY ISLAND/MARINE EVENT/SEC SNY BNM 0599-26', 'NEW YORK, NY – LIBERTY ISLAND – FIREWORKS SAFETY ZONE. A SAFETY ZONE WILL BE ENFORCED, ON DECEMBER 28, 2026, FROM 6:00 PM UNTIL 8:00 PM. '
+                   f'THE FIREWORKS BARGE WILL BE LOCATED SOUTHEAST OF LIBERTY ISLAND IN APPROXIMATE POSITION {pos} WITHIN A 1,000-FOOT RADIUS OF THE BARGE. VESSELS MAY NOT ENTER.')
+n = bnm([LIB('41° 41’ 10” N, 74° 02’ 26” W')], day)[0]
+check('Liberty Island, one degree too far north: the position is left out and the notice says why', n['points'] == [] and n['checks'] == ['position_not_at_place'], (n['points'], n['checks']))
+check('Liberty Island, one degree off: hours and no entry stay', (when(n['starts']), n['time_confirmed'], n['no_entry']) == ('Dec 28 6:00 PM', True, True), n)
+n = bnm([LIB('40° 41’ 10” N, 74° 02’ 26” W')], day)[0]
+check('Liberty Island, the right position is kept', n['points'] == [[40.68611, -74.04056]] and n['checks'] == [], (n['points'], n['checks']))
+for name, place, pt, want in [('Poughkeepsie', 'POUGHKEEPSIE, NY – HUDSON RIVER', (41.69847, -73.94291), True), ('the Hudson at 41 N instead of 40 N, inland', 'HUDSON RIVER', (41.76, -74.01), False),
+                              ('Tarrytown', 'HUDSON RIVER IN THE VICINITY OF THE GOVERNOR MARIO CUOMO BRIDGE', (41.06034, -73.8714), True), ('a live fire exercise 3 miles from Execution Rocks (BNM 0589-26)', 'EXECUTION ROCKS - LONG ISLAND SOUND, NY', (40.88, -73.68), True), ('a place not on the list', 'SHINNECOCK BAY', (40.86, -72.47), None)]:
+    check('position and place: ' + name, C.fits_place([pt], place, '') is want, C.fits_place([pt], place, ''))
+
+ZONE = 'THE UNITED STATES COAST GUARD IS ENFORCING A SECURITY ZONE IN THE BOWERY BAY IN THE VICINITY OF THE LAGUARDIA AIRPORT IN QUEENS, NY, ON DECEMBER 28, 2026, FROM APPROXIMATELY 2:50 P.M. UNTIL 3:30 P.M. NO VESSEL TRANSITS WILL BE PERMITTED WITHIN THE SECURITY ZONE WHILE IT IS IN EFFECT.'
+n = bnm([('SCHEDULED/BOWERY BAY, NEW YORK/SECURITY/SEC SNY BNM 0564-26', ZONE)], day)[0]
+check('LaGuardia: "no vessel transits will be permitted" is no entry', n['no_entry'] and when(n['starts']) == 'Dec 28 2:50 PM', n)
+check('LaGuardia: a warning while it is in effect', bnm([('SCHEDULED/BOWERY BAY, NEW YORK/SECURITY/SEC SNY BNM 0564-26', ZONE)], et(2026, 12, 28, 15))[0]['level'] == 'urgent')
+
+def hours(words):
+    s, e, why = C.event_window(words)
+    return why or (when(C.iso(s)), when(C.iso(e)))
+for words, want in [
+    ('INOPERABLE DUE HIGH WINDS FROM 25SEP26 AT 1100L TO 29SEP26 AT 1000L. CANCEL AT//301400Z SEP 26//', ('Sep 25 11:00 AM', 'Sep 29 10:00 AM')),
+    ('INOPERABLE DUE TO MAINTENANCE FROM 1600L 24SEP26 UNTIL 1700L ON 25SEP26.', ('Sep 24 4:00 PM', 'Sep 25 5:00 PM')),
+    ('COMMENCING AT APPROX 0900 LOCAL UNTIL APPROX 1300 LOCAL ON 03DECEMBER2026.', ('Dec 3 9:00 AM', 'Dec 3 1:00 PM')),
+    ('ON OCTOBER 14, 2026, BETWEEN 6:45 P.M. AND 7:15 P.M.', ('Oct 14 6:45 PM', 'Oct 14 7:15 PM')),
+    ('ON OCTOBER 22, 2026, BETWEEN 7:00 P.M. AND 12:00 P.M.', 'time_not_read'), ('CLOSED UNTIL 1000 LOCAL TOMORROW.', 'time_not_read'),
+    ('AT IRREGULAR INTERVALS BETWEEN 0000 LOCAL 21 AUG 2026 UNTIL 1800 LOCAL 26 DEC 2026.', 'time_not_read'), ('FROM 25SEP26 AT 2560L TO 29SEP26 AT 1000L.', 'time_not_read'),
+    ('BETWEEN 4:00 P.M. AND 4:00 A.M. EACH DAY FROM OCTOBER 29, 2026, THROUGH OCTOBER 30, 2026.', 'time_not_read'), ('BUOY 5 IS REPORTED MISSING. CANCEL AT//301400Z SEP 26//', (None, None))]:
+    got = hours(words)
+    check('hours: ' + words[:52], got == want, got)
+
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)
