@@ -7,8 +7,9 @@ Reads the file the notices job has just made and adds what is new to the kept fi
 already has. When there is no kept file yet it starts from seed.json: the notices of September 2 to December 29, 2026.
 
 Only the fields the app reads are kept, as published: without the names, phone numbers and email addresses of people (without_people
-in tools/notices/collect.py). As a second check, a notice that still holds a phone number or an email address is kept without its
-words. NWS alerts are not kept: the app asks NWS itself."""
+in tools/notices/collect.py). As a second check, a notice that still holds a phone number or an email address, or a word that may be a
+name (check maybe_name), is kept without its words and marked left_out, so it comes up on the review list. NWS alerts are not kept: the app
+asks NWS itself."""
 import json, pathlib, re, sys
 from datetime import date, timedelta
 
@@ -19,7 +20,7 @@ CONTACT = re.compile(r"\S@\S|\(?\b\d{3}\)?[-. ]{1,2}\d{3}[-. ]\d{4}\b")
 
 def facts(n):
     k = {f: n.get(f) for f in FIELDS}
-    if CONTACT.search(json.dumps(k, ensure_ascii=False).replace(str(k["url"]), "")):
+    if "maybe_name" in (n.get("checks") or []) or CONTACT.search(json.dumps(k, ensure_ascii=False).replace(str(k["url"]), "")):
         k.update(text="", title=k["type"], place="", aids=[], left_out=True)
     return k
 

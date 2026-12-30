@@ -18,6 +18,7 @@ check('one that has left the list is still kept', [n['id'] for n in l] == ['bnm:
 l = K.keep(dict(kept), {'notices': []}, d + timedelta(days=401)); check('and leaves after 400 days', l == [], l)
 for name, words in [('a phone number', 'CALL 212-555-0100'), ('a phone number with brackets', 'CALL (212) 555-0100'), ('an email address', 'WRITE PAT@EXAMPLE.COM')]:
     n = K.keep({}, {'notices': [N('bnm:1', words)]}, d)[0]; check(f'{name}: kept without its words', n['text'] == '' and n['left_out'] and '555' not in json.dumps(n) and '@' not in json.dumps(n), n)
+n = K.keep({}, {'notices': [N('bnm:1', 'CHIEF PATEXAMPLE SAW BUOY 5 OUT', checks=['maybe_name'])]}, d)[0]; check('a word that may be a name: kept without its words, for review', n['text'] == '' and n['left_out'] and 'PATEX' not in json.dumps(n), n)
 seed = json.loads((R / 'tools/kept/seed.json').read_text())['notices']; blob = json.dumps([{**n, 'url': ''} for n in seed])
 check('the starting list: no phone number or email address, no notice twice', not re.search(r'@|\b\d{3}[-. )]+\d{3}[-. ]\d{4}\b', blob) and len({n['id'] for n in seed}) == len(seed) > 170, len(seed))
 with tempfile.TemporaryDirectory() as t:

@@ -15,6 +15,7 @@ Standard library only, so it runs on a plain GitHub Actions runner and in AWS La
 import html
 import json
 import math
+import pathlib
 import re
 import sys
 import urllib.parse
@@ -80,21 +81,67 @@ def short_narrative(field):
     return said + (": " + ", ".join(seen) if seen else "") + "."
 
 
-MAIL = r"\S+@\S+\.[A-Za-z]{2,}"
-# a rank or title and the name after it; "Captain of the Port" is an office. A bare LT is a light in these notices, so it needs its dot
-RANK = (r"\b(LIEUTENANT(?:\s+COMMANDER|\s+JUNIOR\s+GRADE)?|LTJG|LT\.|LCDR|CDR|CAPT(?:AIN)?|ENSIGN|(?:SENIOR\s+|MASTER\s+)?CHIEF|PETTY\s+OFFICER(?:\s+\w+\s+CLASS)?|BM[123C]|MK[123C]|OS[123C]|MRS?\.?|MS\.|DR\.)"
-        r"(?:\s+(?!(?:OF|OR|AND|AT|ON|IN|TO|IS|WAS|WILL|MAY|FOR|VIA|THE|FROM|BY|REPORT\w*|SAID|SAYS|STATE[SD]|ADVISE[SD])\b)[A-Z][A-Z'’-]*\.?){1,3}")
+MAIL = r"[\w.%+'-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}"
+# Who a notice names. A name can look like a notice's own words, so a word is taken for a name only when no past notice uses it (words.txt)
+# and it does not end like a verb. What is left out is always marked, never cut silently: the reader sees it, and the official notice has it.
+LEFT_OUT = "[name left out]"
+PERHAPS = "[left out: may be a name]"
+PERSON = r"LIEUTENANT(?:\s+COMMANDER|\s+JUNIOR\s+GRADE)?|LTJG|LCDR|ENSIGN|(?:SENIOR|MASTER)\s+CHIEF|PETTY\s+OFFICER(?:\s+(?:FIRST|SECOND|THIRD|1ST|2ND|3RD)\s+CLASS)?|BM[123C]|MK[123C]|OS[123C]|MRS?\.?|MS\."
+MAYBE = r"CAPT(?:AIN|\.)?|CDR|CHIEF|LT\.|DR\."  # also a vessel's captain, a chief engineer, a light or a drive
+TITLE = re.compile(rf"(?P<ask>\b(?:CONTACT|CALL|E-?MAIL|NOTIFY|POC:?|(?:DIRECTED|QUESTIONS|REPORT)\s+TO)\s+(?:THE\s+)?)?\b(?:(?P<person>{PERSON})|(?P<maybe>{MAYBE}))(?=\s)", re.I)
+NEXT_WORD = re.compile(r"\s+([A-Za-z][A-Za-z'’-]*)(\.(?=\s+[A-Z]))?")
+WORDS = frozenset((pathlib.Path(__file__).with_name("words.txt")).read_text().split())
+
+
+def known(word, listed=False):
+    """Whether a word is one that notices use, or looks like one, so it can be a fact and is never left out. listed: only those in words.txt."""
+    w = word.upper().replace("’", "'")
+    return bool(not listed and re.search(r"(?:ED|ING|LY|IONS?|MENT|ABLE|WARD|BOUND)$", w)) or all(x in WORDS or re.sub(r"'?S$", "", w) in WORDS for x in re.split(r"[-']", w) if len(x) > 1)
+
+
+def without_names(text):
+    """(the text with people's names marked as left out, whether a word that may still be a name is in it). A light (LT.), a drive (DR.), a
+    captain or a chief is followed by a name only if we are told to contact them, or perhaps when two words in a row are not notice words; when one
+    such word follows, it stays. Whenever it is not certain, a person looks at the notice (check maybe_name)."""
+    out, at, doubt = [], 0, False
+    for m in TITLE.finditer(text):
+        if m.start() < at:
+            continue
+        names, end = [], m.end()
+        while len(names) < 3 and (w := NEXT_WORD.match(text, end)) and w[1][0].isupper() and (not known(w[1]) or w[2] and len(w[1]) == 1):
+            names.append(w[1])
+            end = w.end(1) if not (w[2] and len(w[1]) == 1) else w.end()
+        sure = m["person"] or m["ask"] or (len(names) > 1 and m["maybe"].upper() not in ("LT.", "DR."))
+        if names and sure:
+            out += [text[at:m.end()], " ", LEFT_OUT if m["person"] or m["ask"] else PERHAPS]
+            at = end
+        after = NEXT_WORD.match(text, end)
+        more = after and after[1][0].isupper() and after[1].upper() not in STOP  # a surname can be a notice word too, such as Bell
+        if names and not sure or more and (m["person"] and not names or sure and len(names) == 1 or m["maybe"] and not names and m["maybe"].upper() not in ("LT.", "DR.") and not known(after[1], True)):
+            doubt = True
+    done = "".join(out) + text[at:]
+    return done, doubt or PERHAPS in done
+
+
+STOP = frozenset("OF OR AND AT ON IN TO IS WAS WILL MAY FOR VIA THE FROM BY HAS THAT WHO".split())
+
+
+def said_only(said):
+    """What stands in for the words between "reported by" or "POC" and the phone number: no name, but any condition they held."""
+    def put(m):
+        seen = list(dict.fromkeys(x.lower() for x in re.findall(CONDITIONS, m.group(0), re.I)))
+        return said + (": " if said and seen else "") + ", ".join(seen)
+    return put
 
 
 def without_people(text):
     """The notice without who reported it or whom to phone or write to: names, numbers and email addresses stay out of the published file.
     The official notice, one tap away, still has them. Radio channels are kept."""
     t = re.sub(NARRATIVE, lambda m: m.group(1) + short_narrative(m.group(2)), text or "", flags=re.I)
-    t = re.sub(r"\bPOC:?\s[^:]{0,60}?" + PHONE, "", t, flags=re.I)
-    t = re.sub(r"\b(?:REPORTED BY|R/S)\s[^:]{0,60}?" + PHONE, "Reported", t, flags=re.I)
-    t = re.sub(r"\bREPORTED BY\s+[^:.;/)]{1,60}?(?=\s*(?:/|\)|;|\.|NOT VERIFIED|\d{1,2}\.\s|$))", "Reported", t, flags=re.I)
-    t = re.sub(MAIL, "", re.sub(PHONE, "", t))
-    t = re.sub(RANK, r"\1", t, flags=re.I)
+    t = re.sub(r"\bPOC:?\s[^:]{0,60}?" + PHONE, said_only(""), t, flags=re.I)
+    t = re.sub(r"\b(?:REPORTED BY|R/S)\s[^:]{0,60}?" + PHONE, said_only("Reported"), t, flags=re.I)
+    t = re.sub(r"\bREPORTED BY\s+[^:.;/)]{1,60}?(?=\s*(?:/|\)|;|\.|NOT VERIFIED|\d{1,2}\.\s|$))", said_only("Reported"), t, flags=re.I)
+    t = without_names(re.sub(MAIL, "", re.sub(PHONE, "", t)))[0]
     return re.sub(r"\s{2,}", " ", t).strip()
 
 
@@ -446,6 +493,8 @@ def bnm():
         elif kind == "bridge":
             level = "info"
         public = without_people(desc)  # everything above is read from the full text; only this is published
+        if without_names(public)[1]:
+            checks.append("maybe_name")  # the words stay here, and a person looks at them (tools/kept)
         out.append({
             "id": "bnm:" + (("" if own[0] == "Sector New York" else own[0].replace("Sector ", "").replace(" ", "-").lower() + ":") + num if num else link[-24:]),
             "source": "USCG " + home, "kind": kind, "level": level,
@@ -459,7 +508,7 @@ def bnm():
             "message_ends": iso(retired),
             "until_cancelled": end is None and retired is None,
             "no_entry": no_entry,
-            "checks": checks, "time_confirmed": not (set(checks) - {"message_ends_before_event", "no_entry_not_in_title", "position_not_at_place"}),
+            "checks": checks, "time_confirmed": not (set(checks) - {"message_ends_before_event", "no_entry_not_in_title", "position_not_at_place", "maybe_name"}),
             "points": points, "url": link or url,
         })
     return out
