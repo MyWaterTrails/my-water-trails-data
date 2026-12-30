@@ -32,3 +32,23 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add . && git commit -q -m "Notices $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" notices-data
+      # Past notices for the Sunday review (tools/kept). Its own branch, one commit. If the kept file is there but cannot be read, nothing
+      # is written, so a bad hour never empties it. A failure here never stops the notices above.
+      - name: Keep past notices
+        if: hashFiles('out/notices.json') != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          heads="$(git ls-remote --heads "$remote" notices-past)"
+          mkdir kept
+          if [ -n "$heads" ]; then git fetch -q --depth 1 "$remote" notices-past && git show FETCH_HEAD:past-notices.json > kept/past-notices.json; fi
+          cp -r kept before
+          python tools/kept/keep.py out/notices.json kept/past-notices.json
+          if cmp -s before/past-notices.json kept/past-notices.json; then echo "Nothing new to keep"; exit 0; fi
+          cd kept
+          git init -q -b notices-past
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add past-notices.json && git commit -q -m "Past notices $(date -u +%Y-%m-%d)"
+          git push -q --force "$remote" notices-past

@@ -80,14 +80,21 @@ def short_narrative(field):
     return said + (": " + ", ".join(seen) if seen else "") + "."
 
 
+MAIL = r"\S+@\S+\.[A-Za-z]{2,}"
+# a rank or title and the name after it; "Captain of the Port" is an office. A bare LT is a light in these notices, so it needs its dot
+RANK = (r"\b(LIEUTENANT(?:\s+COMMANDER|\s+JUNIOR\s+GRADE)?|LTJG|LT\.|LCDR|CDR|CAPT(?:AIN)?|ENSIGN|(?:SENIOR\s+|MASTER\s+)?CHIEF|PETTY\s+OFFICER(?:\s+\w+\s+CLASS)?|BM[123C]|MK[123C]|OS[123C]|MRS?\.?|MS\.|DR\.)"
+        r"(?:\s+(?!(?:OF|OR|AND|AT|ON|IN|TO|IS|WAS|WILL|MAY|FOR|VIA|THE|FROM|BY|REPORT\w*|SAID|SAYS|STATE[SD]|ADVISE[SD])\b)[A-Z][A-Z'’-]*\.?){1,3}")
+
+
 def without_people(text):
-    """The notice without who reported it or whom to phone: private names and numbers stay out of the published file.
+    """The notice without who reported it or whom to phone or write to: names, numbers and email addresses stay out of the published file.
     The official notice, one tap away, still has them. Radio channels are kept."""
     t = re.sub(NARRATIVE, lambda m: m.group(1) + short_narrative(m.group(2)), text or "", flags=re.I)
     t = re.sub(r"\bPOC:?\s[^:]{0,60}?" + PHONE, "", t, flags=re.I)
     t = re.sub(r"\b(?:REPORTED BY|R/S)\s[^:]{0,60}?" + PHONE, "Reported", t, flags=re.I)
     t = re.sub(r"\bREPORTED BY\s+[^:.;/)]{1,60}?(?=\s*(?:/|\)|;|\.|NOT VERIFIED|\d{1,2}\.\s|$))", "Reported", t, flags=re.I)
-    t = re.sub(PHONE, "", t)
+    t = re.sub(MAIL, "", re.sub(PHONE, "", t))
+    t = re.sub(RANK, r"\1", t, flags=re.I)
     return re.sub(r"\s{2,}", " ", t).strip()
 
 

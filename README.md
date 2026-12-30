@@ -7,6 +7,7 @@ branch (one commit, no history); the app reads those files. No keys or private d
 | --- | --- | --- | --- |
 | Harbor currents, NOAA NYOFS model surface currents | `model-data.yml` | 4 times a day | `model-data/nyofs.json` |
 | Notices: NWS marine alerts, USCG notices, Federal Register Coast Guard zones | `notices.yml` | hourly | `notices-data/notices.json` |
+| Past Coast Guard notices, one year, for the Sunday review | `notices.yml` | hourly | `notices-past/past-notices.json`, see `tools/kept/keep.py` |
 | The same notices, every 10 minutes (AWS Lambda, us-east-2) | `deploy-notices.yml` | every 10 minutes in AWS | `notices.json` in the live bucket, see `aws/notices/README.md` |
 | Hourly rain, NOAA National Blend of Models (hourly amount and chance per launch, 36 hours) | `nbm-data.yml` | checks every 10 minutes | `nbm-data/nbm.json` |
 | Rain now, NOAA MRMS radar rain rate per launch (AWS Lambda, us-east-2) | deploy workflow added once the `aws` environment is set up | every 2 minutes in AWS | see `aws/mrms-rain/README.md` |

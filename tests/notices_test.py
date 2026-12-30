@@ -241,5 +241,11 @@ for words, want in [
     got = hours(words)
     check('hours: ' + words[:52], got == want, got)
 
+for name, words, want in [
+    ('an email address', 'QUESTIONS TO PAT.EXAMPLE@EXAMPLE.MIL. 4. CANCEL AT//', 'QUESTIONS TO . 4. CANCEL AT//'), ('an officer', 'may be directed to Lieutenant Pat Example, Chief of Waterways Management', 'may be directed to Lieutenant, Chief of Waterways Management'),
+    ('a rank in capitals', 'CONTACT CAPT PAT EXAMPLE ON CHANNEL 13', 'CONTACT CAPT ON CHANNEL 13'), ('the Captain of the Port stays', 'UNLESS AUTHORIZED BY THE COAST GUARD CAPTAIN OF THE PORT. SECNY', 'UNLESS AUTHORIZED BY THE COAST GUARD CAPTAIN OF THE PORT. SECNY'),
+    ('LT is a light', 'HUDSON RIVER LT 93 AND AMBROSE LT EXTINGUISHED', 'HUDSON RIVER LT 93 AND AMBROSE LT EXTINGUISHED'), ('a patrol commander stays', "WITHOUT THE COAST GUARD PATROL COMMANDER'S APPROVAL", "WITHOUT THE COAST GUARD PATROL COMMANDER'S APPROVAL")]:
+    check('people: ' + name, C.without_people(words) == want, C.without_people(words))
+
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)
