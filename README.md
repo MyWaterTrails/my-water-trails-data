@@ -7,6 +7,7 @@ branch (one commit, no history); the app reads those files. No keys or private d
 | --- | --- | --- | --- |
 | Harbor currents, NOAA NYOFS model surface currents | `model-data.yml` | 4 times a day | `model-data/nyofs.json` |
 | Notices: NWS marine alerts, USCG notices, Federal Register Coast Guard zones | `notices.yml` | hourly | `notices-data/notices.json` |
+| The same notices, every 10 minutes (AWS Lambda, us-east-2) | `deploy-notices.yml` | every 10 minutes in AWS | `notices.json` in the live bucket, see `aws/notices/README.md` |
 | Hourly rain, NOAA National Blend of Models (hourly amount and chance per launch, 36 hours) | `nbm-data.yml` | checks every 10 minutes | `nbm-data/nbm.json` |
 | Rain now, NOAA MRMS radar rain rate per launch (AWS Lambda, us-east-2) | deploy workflow added once the `aws` environment is set up | every 2 minutes in AWS | see `aws/mrms-rain/README.md` |
 
@@ -23,6 +24,9 @@ Data: NOAA and NWS public data. Not for navigation.
 the message; it is never used as the end of the event. When the hours cannot be read with confidence, `starts` and `ends`
 are empty, `time_confirmed` is false, `checks` says why, and the notice stays in the file with its original text.
 `checks` can also hold points for a person to look at. Checks: `python3 tests/notices_test.py`.
+
+Names and phone numbers of people who reported something are left out of the file. The free-text "Narrative" line of a
+report is cut to whether it was verified and what was wrong. The official notice still has the full text.
 
 ## How changes are made
 
