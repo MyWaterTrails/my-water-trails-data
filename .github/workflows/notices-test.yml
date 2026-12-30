@@ -3,7 +3,7 @@ name: Notices checks
 on:
   workflow_dispatch:
   pull_request:
-    paths: [tools/notices/**, aws/notices/**, tests/notices_test.py, tests/notices_job_test.py, .github/workflows/notices-test.yml]
+    paths: [tools/notices/**, aws/notices/**, tools/kept/**, tests/notices_test.py, tests/notices_job_test.py, tests/kept_test.py, .github/workflows/notices.yml, .github/workflows/notices-test.yml]
 permissions:
   contents: read
 jobs:
@@ -17,3 +17,4 @@ jobs:
           python-version: "3.12"
       - run: python tests/notices_test.py
       - run: python tests/notices_job_test.py
+      - run: python tests/kept_test.py

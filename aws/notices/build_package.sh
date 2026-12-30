@@ -8,7 +8,7 @@ out="$(realpath -m "$1")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 python3 -m pip install --quiet --target "$work" --only-binary=:all: 'tzdata==2026.6'
-cp "$here/handler.py" "$here/../../tools/notices/collect.py" "$work/"
+cp "$here/handler.py" "$here/../../tools/notices/collect.py" "$here/../../tools/notices/words.txt" "$work/"
 rm -f "$out"
 (cd "$work" && find . -name '__pycache__' -prune -exec rm -rf {} + && zip -qr9 "$out" .)
 echo "wrote $out ($(du -h "$out" | cut -f1))"

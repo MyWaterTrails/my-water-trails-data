@@ -241,5 +241,24 @@ for words, want in [
     got = hours(words)
     check('hours: ' + words[:52], got == want, got)
 
+X = C.LEFT_OUT
+for name, words, want in [
+    # a notice's own words always stay
+    ('LT. is a light, and it is out', 'AMBROSE LT. EXTINGUISHED AND OFF STATION', None), ('DR. is a drive', 'PIER AT RIVERSIDE DR. NORTH OF 125 ST', None),
+    ('a chief engineer at work', 'DREDGE CHIEF ENGINEER WORKING CHANNEL 13', None), ('LT is a light', 'HUDSON RIVER LT 93 AND AMBROSE LT EXTINGUISHED', None),
+    ('the Captain of the Port', 'UNLESS AUTHORIZED BY THE COAST GUARD CAPTAIN OF THE PORT. SECNY', None), ('a patrol commander', "WITHOUT THE COAST GUARD PATROL COMMANDER'S APPROVAL", None),
+    ('a captain in trouble', 'VESSEL CAPTAIN STRANDED, VESSEL CAPSIZED AND SUBMERGED', None), ('pilots to contact', 'CONTACT CAPTAIN SANDY HOOK PILOTS ON CHANNEL 13', None),
+    ('a tug to contact', 'CONTACT THE CAPTAIN TUG AND BARGE ON VHF 13', None), ('a captain who saw it', 'VESSEL CAPTAIN SAW BUOY 5 ADRIFT', None), ('petty officer on duty', 'REPORTED TO PETTY OFFICER ON WATCH, LIGHT DIM', None),
+    # a name is marked, and the words around it stay
+    ('a captain by name, aground', 'VESSEL CAPTAIN JOHN SMITH AGROUND NEAR BUOY 3', f'VESSEL CAPTAIN {C.PERHAPS} AGROUND NEAR BUOY 3'),
+    ('an officer', 'may be directed to Lieutenant Pat Example, Chief of Waterways Management', f'may be directed to Lieutenant {X}, Chief of Waterways Management'),
+    ('a rank in capitals', 'CONTACT CAPT PAT EXAMPLE ON CHANNEL 13', f'CONTACT CAPT {X} ON CHANNEL 13'), ('a rank with its dot, and an initial', 'CALL LT. J. EXAMPLE. BUOY 5 IS MISSING', f'CALL LT. {X}. BUOY 5 IS MISSING'),
+    ('a petty officer', 'BM2 PATEXAMPLE REPORTS BUOY 5 SUBMERGED', f'BM2 {X} REPORTS BUOY 5 SUBMERGED'), ('an email address', 'QUESTIONS TO PAT.EXAMPLE@EXAMPLE.MIL. 4. CANCEL AT//', 'QUESTIONS TO . 4. CANCEL AT//'),
+    ('an email address beside a fact', 'BUOY 5 OUT/PAT@EXAMPLE.MIL/LIGHT DIM', 'BUOY 5 OUT//LIGHT DIM'), ('who reported it goes, what they saw stays', 'REPORTED BY MV PATEXAMPLE BUOY 5 OFF STATION.', 'Reported: off station.')]:
+    check('people: ' + name, C.without_people(words) == (want or words), C.without_people(words))
+for name, words, want in [('a captain and one unknown word', 'CAPTAIN PATEXAMPLE SAW BUOY 5 OUT', True), ('a surname that is also a notice word', 'MR. PATRICK BELL SAW BUOY 5 OUT', True), ('a name that looks like a verb', 'CAPTAIN EXAMPLED SAW BUOY 5 OUT', True), ('a captain by name, perhaps', C.without_people('VESSEL CAPTAIN JOHN SMITH AGROUND NEAR BUOY 3'), True), ('a light', 'AMBROSE LT. EXTINGUISHED', False),
+                          ('the Captain of the Port', 'CAPTAIN OF THE PORT', False), ('a name already marked', C.without_people('MR. PAT EXAMPLE, BUOY 5'), False)]:
+    check('a person looks at it: ' + name, C.without_names(words)[1] == want, C.without_names(words))
+
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)
