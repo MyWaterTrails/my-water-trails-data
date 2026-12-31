@@ -1,0 +1,146 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  MWT job timer. Every 10 minutes, starts the hourly rain and harbor current jobs on GitHub when
+  NOAA has published a newer run. The GitHub token lives in Parameter Store. Stack name: mwt-job-timer.
+
+Parameters:
+  CodeBucket:
+    Type: String
+    Description: Artifact bucket that holds the code package (mwt-artifacts-ACCOUNT).
+  CodeKey:
+    Type: String
+    Description: Key of the code package in the artifact bucket.
+  AlertTopic:
+    Type: String
+    Default: mwt-operations-alerts
+    Description: Name of the existing SNS topic that emails the owner. Same account and region.
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mwt-job-timer
+      RetentionInDays: 14
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mwt-job-timer
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: mwt-job-timer
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/mwt/github/job-timer-token
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt LogGroup.Arn
+
+  Function:
+    Type: AWS::Lambda::Function
+    DependsOn: LogGroup
+    Properties:
+      FunctionName: mwt-job-timer
+      Description: Starts the hourly rain and harbor current jobs when NOAA has a newer run
+      Runtime: python3.12
+      Architectures: [x86_64]
+      Handler: timer.lambda_handler
+      MemorySize: 128
+      Timeout: 120
+      Role: !GetAtt FunctionRole.Arn
+      Code: {S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey}
+      Environment:
+        Variables:
+          REPO: MyWaterTrails/my-water-trails-data
+          TOKEN_PARAM: /mwt/github/job-timer-token
+
+  # A failed run waits for the next one, 10 minutes later, instead of repeating at once.
+  NoRepeat:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Function
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: mwt-job-timer-schedule
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Function.Arn
+
+  Schedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: mwt-job-timer
+      ScheduleExpression: rate(10 minutes)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !GetAtt Function.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        RetryPolicy: {MaximumRetryAttempts: 0}
+
+  LateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: mwt-job-timer-late
+      AlarmDescription: >-
+        For 30 minutes, the timer could not check or start a job, or a published forecast is too old
+        (hourly rain 4 hours, harbor currents 9 hours). The log group /aws/lambda/mwt-job-timer says which.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Function}]
+      Statistic: Sum
+      Period: 600
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopic}"]
+
+  StoppedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: mwt-job-timer-stopped
+      AlarmDescription: The job timer has not run for 30 minutes.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions: [{Name: FunctionName, Value: !Ref Function}]
+      Statistic: Sum
+      Period: 1800
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Sub "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopic}"]
+
+Outputs:
+  FunctionName:
+    Value: !Ref Function

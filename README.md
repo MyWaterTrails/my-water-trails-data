@@ -11,6 +11,7 @@ branch (one commit, no history); the app reads those files. No keys or private d
 | The same notices, every 10 minutes (AWS Lambda, us-east-2) | `deploy-notices.yml` | every 10 minutes in AWS | `notices.json` in the live bucket, see `aws/notices/README.md` |
 | Hourly rain, NOAA National Blend of Models (hourly amount and chance per launch, 36 hours) | `nbm-data.yml` | checks every 10 minutes | `nbm-data/nbm.json` |
 | Rain now, NOAA MRMS radar rain rate per launch (AWS Lambda, us-east-2) | deploy workflow added once the `aws` environment is set up | every 2 minutes in AWS | see `aws/mrms-rain/README.md` |
+| Job timer: starts the rain and current jobs when NOAA has a newer run (AWS Lambda, us-east-2) | `deploy-job-timer.yml` | every 10 minutes in AWS | nothing itself, see `aws/job-timer/README.md` |
 
 The launch list comes from the app repository (`src/data/places.json` in `my-water-trails`), via `tools/get_places.sh`.
 
