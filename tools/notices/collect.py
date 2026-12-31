@@ -67,18 +67,33 @@ PHONE = r"(?:\+?1[-. ])?(?:\(\d{3}\)\s?|\b\d{3}[-. ]\s?)\d{3}[-. ]\d{4}\b"
 NARRATIVE = r"(\bNARRATIVE:?\s*)(.*?)(?=\s+\d{1,2}\.\s|$)"
 UNIT_WORK = r"DISESTABLISH|ESTABLISHED|RELOCAT|REPLACED|REMOVED"
 ZONE_HEADING = r"(?:FIREWORKS? )?(?:SAFETY|SECURITY) ZONE ENFORCEMENT, (?:[A-Z]+ ){1,2}RIVER IN THE VICINITY OF (?:[A-Z]+ ){1,2}ISLAND\.?$"  # a heading, not a report: water and island only
-CONDITIONS = r"IMPROPER CHARACTERISTICS|EXTINGUISHED|MISSING|OFF STATION|DAMAGED|DESTROYED|SUBMERGED|SUNK|ADRIFT|WASHED ASHORE|STRUCK|LEANING"
+# What a notice can say is wrong, with the misspellings seen in past notices: pattern, and the words that are published for it. Only these
+# words are taken from a line that can hold a name, so nothing else in it gets out. "Closed" counts only when it is not about cars or people.
+SAID = [(r"IMPROPER CHARACTERISTICS", "improper characteristics"), (r"EXTI[NGUSHI]{4,9}ED", "extinguished"), (r"MISSING", "missing"), (r"OFF[ -]?STATION", "off station"), (r"DAMAGED", "damaged"),
+        (r"DESTROYED", "destroyed"), (r"SUBMERGED", "submerged"), (r"SUNK(?:EN)?", "sunk"), (r"ADRIFT", "adrift"), (r"WASHED (?:ASHORE|UP)", "washed ashore"), (r"STRUCK", "struck"), (r"LEANING", "leaning"),
+        (r"RIDING LOW", "riding low"), (r"CONTIN\w*SLY LIT", "continuously lit"), (r"INOP(?:ERABLE|ERATIVE)?|NOT WORKING", "inoperable"), (r"UNABLE TO OPEN", "unable to open"), (r"STUCK", "stuck"), (r"OUT OF SERVICE|OOS", "out of service"),
+        (r"(?:(?:IS|ARE|BE|BEEN|REMAINS?) CLOSED(?! TO)|CLOSED TO (?:VESSEL|MARINE|BOAT|ALL) TRAFFIC)", "closed")]
+CAUSES = [(r"HIGH WINDS?|HEAVY WINDS?", "high winds"), (r"SEVERE WEATHER|WEATHER CONDITIONS", "weather conditions"), (r"MECHANICAL FAILURE", "mechanical failure"), (r"ELECTRICAL (?:ISSUES?|FAULT|FAILURE)", "electrical issues"), (r"MAINTENANCE", "maintenance")]
+EVENTS = [(r"RE-?ENACTMENT", "reenactment"), (r"FIREWORKS?", "fireworks"), (r"DRONE (?:DISPLAY|SHOW)", "drone display"), (r"REGATTA", "regatta"), (r"PARADE", "parade"), (r"(?:PADDLE ?BOARD(?:ING)?) EVENT", "paddleboard event"),
+          (r"SWIM(?:MING)? EVENT", "swim event"), (r"FILMING EVENT", "filming event")]
+
+
+def seen(table, text):
+    """The words of a table that a text says, in the text's own order. "Not", "no longer" or "never" right before one means the opposite: left out."""
+    hits = [(m.start(), word) for pattern, word in table for m in re.finditer(rf"\b(?<!NOT )(?<!NO LONGER )(?<!NEVER )(?:{pattern})\b", text or "", re.I)]
+    return list(dict.fromkeys(word for _, word in sorted(hits)))
 
 
 def short_narrative(field):
     """The free-text "Narrative" line of a report holds whoever called it in, written any way at all, so it is not
-    published as it stands: only whether the report was verified, and the condition reported. Work by a Coast Guard
-    unit (buoys taken out for the winter) is kept whole."""
+    published as it stands: only whether the report was verified, the condition reported and its cause, or the event. Work by a
+    Coast Guard unit (buoys taken out for the winter) is kept whole."""
     if re.search(UNIT_WORK, field, re.I) or re.match(ZONE_HEADING, field.strip(), re.I):
         return field
     said = "Report not verified" if re.search(r"NOT\s+VERIFIED|UNVERIFIED", field, re.I) else "Report verified" if re.search(r"VERIFIED", field, re.I) else "Reported"
-    seen = list(dict.fromkeys(m.lower() for m in re.findall(CONDITIONS, field, re.I)))
-    return said + (": " + ", ".join(seen) if seen else "") + "."
+    what = seen(SAID, field)
+    why = seen(CAUSES, field)[:1] if what else []
+    return said + (": " + ", ".join(what or seen(EVENTS, field)) if what or seen(EVENTS, field) else "") + (" due to " + why[0] if why else "") + "."
 
 
 MAIL = r"[\w.%+'-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}"
@@ -129,8 +144,8 @@ STOP = frozenset("OF OR AND AT ON IN TO IS WAS WILL MAY FOR VIA THE FROM BY HAS 
 def said_only(said):
     """What stands in for the words between "reported by" or "POC" and the phone number: no name, but any condition they held."""
     def put(m):
-        seen = list(dict.fromkeys(x.lower() for x in re.findall(CONDITIONS, m.group(0), re.I)))
-        return said + (": " if said and seen else "") + ", ".join(seen)
+        what = seen(SAID, m.group(0))
+        return said + (": " if said and what else "") + ", ".join(what)
     return put
 
 
@@ -181,6 +196,22 @@ def positions(text):
         if all(float(x or 0) < 60 for x in (m1, s1, m2, s2)):
             out.append([round(lat, 5), round(lon, 5)])
     return out
+
+
+WORDED = r"(\d{1,3})\s*DEGREES?\s+(\d{1,2}(?:\.\d+)?)\s*MINUTES?\s+(NORTH|WEST)\b"
+
+
+def worded_limits(text):
+    """An area whose limits are written out, "bounded by: 40 degrees 21 minutes north, 39 degrees 50 minutes north, 073 degrees 17 minutes west,
+    073 degrees 57 minutes west" -> [[south, west], [north, east]]. None unless the text has two of each, apart, and says "bounded by"."""
+    found = re.search(r"BOUNDED BY:?(.*)", text or "", re.I | re.S)
+    at = {"NORTH": [], "WEST": []}
+    for d, m, side in re.findall(WORDED, found.group(1) if found else "", re.I):
+        if float(m) >= 60:
+            return None
+        at[side.upper()].append(round(int(d) + float(m) / 60, 5))
+    n, w = sorted(at["NORTH"]), sorted(at["WEST"])
+    return [[n[0], -w[1]], [n[1], -w[0]]] if len(n) == len(w) == 2 and n[0] < n[1] and w[0] < w[1] else None
 
 
 # Named places and waters, to check a printed position against the notice's own words. Rough on purpose: a position within
@@ -356,6 +387,69 @@ def event_window(text):
     return start, end, None
 
 
+EACH = r"\s+(?:EACH|EVERY)\s+(?:DAY|NIGHT)\b"
+DATES = r"FROM\s+" + DATE + r",?\s+(?:THROUGH|UNTIL|TO)\s+" + DATE
+
+
+def each_day(text, retired=None):
+    """Hours that repeat, New York time: (first start, last end, ["16:00", "04:00"]), or None when the text does not give them in one of these ways:
+
+      FROM 4:00 P.M. UNTIL 4:00 A.M. EACH DAY STARTING ON OCTOBER 26, 2026, AND ENDING AT 4:00 A.M. ON OCTOBER 29, 2026
+      FROM OCTOBER 29, 2026, THROUGH OCTOBER 30, 2026, BETWEEN 4:00 P.M. AND 4:00 A.M. EACH DAY
+
+    The hours must fit the rest of the notice: the end it prints is the end of one of the nights, the number of days it gives is right, and its
+    message does not run out before the last end (BNM 0542-26 does, so a second night can't be confirmed). Otherwise nothing is read."""
+    t = re.sub(r"\s+", " ", text or "")
+    clocks = r"(?:FROM|BETWEEN)\s+" + CLOCK + r"\s+(?:UNTIL|TO|AND)\s+" + CLOCK + EACH
+    a = re.search(clocks + r",?\s+STARTING\s+(?:ON\s+)?" + DATE + r",?\s+AND\s+ENDING\s+AT\s+" + CLOCK + r"\s+ON\s+" + DATE, t, re.I)
+    b = None if a else re.search(DATES + r",?\s+" + clocks, t, re.I)
+    if not a and not b:
+        return None
+    if len(re.findall(EACH, t, re.I)) != 1:
+        return None
+    try:
+        if a:
+            t1, ap1, t2, ap2, mo1, d1, y1, t3, ap3, mo2, d2, y2 = a.groups()
+            start, first, end = local(mo1, d1, y1, t1, ap1), local(mo1, d1, y1, t2, ap2), local(mo2, d2, y2, t3, ap3)
+        else:
+            mo1, d1, y1, mo2, d2, y2, t1, ap1, t2, ap2 = b.groups()
+            start, first, end = local(mo1, d1, y1, t1, ap1), local(mo1, d1, y1, t2, ap2), local(mo2, d2, y2, t2, ap2)
+    except (KeyError, ValueError):
+        return None
+    night = first <= start
+    if b and night:
+        end += timedelta(days=1)
+    days = (end.date() - start.date()).days + (0 if night else 1)
+    said = re.search(r"\b(TWO|THREE|FOUR|FIVE|SIX|SEVEN|\d{1,2})\s+(?:CONSECUTIVE\s+)?(?:DAYS|NIGHTS)\b", t, re.I)
+    told = said and {"TWO": 2, "THREE": 3, "FOUR": 4, "FIVE": 5, "SIX": 6, "SEVEN": 7}.get(said.group(1).upper(), 0) or (int(said.group(1)) if said and said.group(1).isdigit() else None)
+    if (end.hour, end.minute) != (first.hour, first.minute) or not 1 < days <= 31 or told and told != days or retired and retired < end:
+        return None
+    return start, end, [start.strftime("%H:%M"), first.strftime("%H:%M")]
+
+
+def in_hours(now, start, end, daily):
+    """Whether a notice is in force: between its start and end, and inside its hours of the day when it repeats."""
+    if not (start and end and start <= now < end):
+        return False
+    if not daily:
+        return True
+    clock = now.astimezone(ET_TZ).strftime("%H:%M")
+    return daily[0] <= clock < daily[1] if daily[0] < daily[1] else clock >= daily[0] or clock < daily[1]
+
+
+def in_effect_through(text):
+    """The last minute of the day in "is in effect through November 29, 2026", when the text gives one such day and no hours. The end of the
+    notice itself, which can come after the message that carries it is retired."""
+    days = set(re.findall(r"\bIN EFFECT THROUGH\s+" + DATE, text or "", re.I))
+    if len(days) != 1:
+        return None
+    mon, day, year = days.pop()
+    try:
+        return datetime(int(year), MONTHS[mon[:3].upper()], int(day), 23, 59, tzinfo=ET_TZ)
+    except (KeyError, ValueError):
+        return None
+
+
 def message_end(text):
     """The "CANCEL AT//011730Z JAN 27//" line: when the Coast Guard retires the message. Not when the event ends."""
     m = re.search(r"CANCEL\s*AT\s*//?\s*([^/]+)//", text or "", re.I)
@@ -447,6 +541,13 @@ def bnm():
         place = parts[1] if len(parts) >= 4 else None
         start, end, problem = event_window(desc)
         retired = message_end(full)
+        repeats = each_day(desc, retired)
+        daily = None
+        if repeats:
+            start, end, daily = repeats
+            problem = None
+        elif not start and not problem:
+            end = in_effect_through(desc)
         checks = [problem] if problem else []
         if end and retired and retired < end:
             checks.append("message_ends_before_event")  # the hours in the text are kept; the message ran out first
@@ -488,7 +589,7 @@ def bnm():
             points = []  # the notice's place and its position disagree: neither is guessed, and the card says so
             checks.append("position_not_at_place")
         level = "advisory"
-        if kind == "zone" and start and start <= NOW < end:
+        if kind == "zone" and in_hours(NOW, start, end, daily):
             level = "urgent"
         elif kind == "bridge":
             level = "info"
@@ -511,6 +612,11 @@ def bnm():
             "checks": checks, "time_confirmed": not (set(checks) - {"message_ends_before_event", "no_entry_not_in_title", "position_not_at_place", "maybe_name"}),
             "points": points, "url": link or url,
         })
+        limits = worded_limits(desc)
+        if limits:
+            out[-1]["bounds"] = limits  # [[south, west], [north, east]]
+        if daily:
+            out[-1]["daily"] = daily  # New York hours that repeat between starts and ends
     return out
 
 
@@ -592,7 +698,7 @@ def still_open(n):
 def as_of_now(n):
     """A kept Coast Guard zone turns into a warning when its hours begin, even while the feed cannot be read."""
     starts, ends = parse(n.get("starts")), parse(n.get("ends"))
-    if n["id"].startswith("bnm:") and n.get("kind") == "zone" and starts and ends and starts <= NOW < ends:
+    if n["id"].startswith("bnm:") and n.get("kind") == "zone" and in_hours(NOW, starts, ends, n.get("daily")):
         return dict(n, level="urgent")
     return n
 

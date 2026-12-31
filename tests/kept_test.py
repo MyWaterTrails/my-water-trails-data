@@ -11,7 +11,8 @@ def check(name, ok, got=None):
 N = lambda i, text='BUOY 5 IS MISSING.', **o: {'id': i, 'source': 'USCG', 'summary': 'x', 'kind': 'aid-to-navigation', 'title': 'Buoy 5', 'type': 'Aid to navigation', 'text': text, 'checks': [], 'aids': ['Buoy 5'], 'url': 'https://content.govdelivery.com/accounts/USDHSCG/bulletins/4300000', **o}
 d = date(2027, 1, 10); l = K.keep({}, {'notices': [N('bnm:1'), N('nws:2'), N('fr:3')]}, d)
 check('Coast Guard notices and rules are kept, NWS alerts are not', [n['id'] for n in l] == ['bnm:1', 'fr:3'], l)
-check('only the fields the app reads, with the days it was seen', set(l[0]) == {*K.FIELDS, 'first_seen', 'last_seen'} and l[0]['first_seen'] == '2027-01-10', l[0])
+r = K.keep({}, {'notices': [N('bnm:9', bounds=[[39.8, -73.9], [40.3, -73.2]], daily=['16:00', '04:00'])]}, d)[0]; check('the limits and the repeated hours of a notice that has them', r['bounds'] and r['daily'], r)
+check('only the fields the app reads, with the days it was seen', set(l[0]) == {*K.FIELDS, 'first_seen', 'last_seen'} - {'bounds', 'daily'} and l[0]['first_seen'] == '2027-01-10', l[0])
 kept = {n['id']: n for n in l}; l = K.keep(dict(kept), {'notices': [N('bnm:1', 'BUOY 5 IS OFF STATION.')]}, d + timedelta(days=2))
 check('newer words take the place of older ones, and the first day stays', (l[0]['text'], l[0]['first_seen'], l[0]['last_seen']) == ('BUOY 5 IS OFF STATION.', '2027-01-10', '2027-01-12'), l[0])
 check('one that has left the list is still kept', [n['id'] for n in l] == ['bnm:1', 'fr:3'])
