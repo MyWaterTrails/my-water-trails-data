@@ -260,5 +260,36 @@ for name, words, want in [('a captain and one unknown word', 'CAPTAIN PATEXAMPLE
                           ('the Captain of the Port', 'CAPTAIN OF THE PORT', False), ('a name already marked', C.without_people('MR. PAT EXAMPLE, BUOY 5'), False)]:
     check('a person looks at it: ' + name, C.without_names(words)[1] == want, C.without_names(words))
 
+# Words kept from a line that can hold a name (the six rules, Dec 30): the condition and its cause, or the event, never anything else.
+W = lambda line: C.short_narrative(line)
+for name, line, want in [
+    ('a bridge that can not open', 'WRECK LEAD BRIDGE WILL BE INOPERABLE DUE HIGH WINDS FROM 25SEP26 AT 1100L TO 29SEP26 AT 1000L.', 'Reported: inoperable due to high winds.'),
+    ('a mechanical failure', 'DUE TO MECHANICAL FAILURE, THE BRIDGE IS INOPERABLE AND UNABLE TO OPEN FOR VESSEL TRAFFIC', 'Reported: inoperable, unable to open due to mechanical failure.'),
+    ('a closed barrier', 'DUE TO WEATHER CONDITIONS, THE STAMFORD HURRICANE BARRIER IS CLOSED UNTIL FUTHER NOTICE.', 'Reported: closed due to weather conditions.'),
+    ('riding low', 'COAST GUARD - VERIFIED - BUOY 11 IS REPORTED RIDING LOW.', 'Report verified: riding low.'), ('lit all day, misspelled', 'VERIFIED - BUOY 80 CONTINOUSLY LIT.', 'Report verified: continuously lit.'),
+    ('washed up', 'GOOD SAM - UNVERIFIED - BUOY 24 OFFSTATION AND WASHED UP ON GREAT GUN BEACH.', 'Report not verified: off station, washed ashore.'), ('out, misspelled', 'LIGHTED BUOY 11 REPORTED EXTIGUSIHED.', 'Reported: extinguished.'),
+    ('an event', 'A MARITIME REENACTMENT EVENT WITH PAT EXAMPLE ON PELHAM BAY', 'Reported: reenactment.'), ('nobody\'s name', 'PAT EXAMPLE SAYS THE BUOY IS MISSING', 'Reported: missing.'),
+    ('the opposite is not a condition', 'BUOY 5 IS NO LONGER MISSING, LIGHT NOT EXTINGUISHED', 'Reported.'), ('undamaged', 'BUOY 5 UNDAMAGED', 'Reported.'), ('closed to cars, not to boats', 'BRIDGE IS CLOSED TO CARS', 'Reported.')]:
+    check('words kept: ' + name, W(line) == want, W(line))
+
+WHALE = 'THIS RIGHT WHALE SLOW ZONE IS IN EFFECT THROUGH JANUARY 9, 2027. THE ZONE IS BOUNDED BY: 40 DEGREES 21 MINUTES NORTH, 39 DEGREES 50 MINUTES NORTH, 073 DEGREES 17 MINUTES WEST, 073 DEGREES 57 MINUTES WEST. CANCEL AT//300121Z DEC 26//'
+n = bnm([('SAFETY/NEW YORK, NEW YORK/GENERAL/SEC SNY BNM 0561-26', WHALE)], day)[0]
+check('limits written out in words', n['bounds'] == [[39.83333, -73.95], [40.35, -73.28333]] and n['points'] == [], n.get('bounds'))
+check('"in effect through" is the end, not the day the message is retired', when(n['ends']) == 'Jan 9 11:59 PM' and n['time_confirmed'], (n['ends'], n['checks']))
+for name, words in [('three limits', WHALE.replace(', 073 DEGREES 57 MINUTES WEST', '')), ('75 minutes', WHALE.replace('50 MINUTES', '75 MINUTES')), ('the same limit twice', WHALE.replace('39 DEGREES 50', '40 DEGREES 21')), ('no "bounded by"', WHALE.replace('BOUNDED BY', 'NEAR'))]:
+    check('limits in words are not guessed: ' + name, C.worded_limits(words) is None, C.worded_limits(words))
+check('two days "in effect through"', C.in_effect_through(WHALE + ' IN EFFECT THROUGH JANUARY 12, 2027.') is None)
+
+A = 'FILMING ON THREE CONSECUTIVE DAYS FROM 4:00 P.M. UNTIL 4:00 A.M. EACH DAY STARTING ON OCTOBER 26, 2026, AND ENDING AT 4:00 A.M. ON OCTOBER 29, 2026.'
+B = 'FILMING FOR TWO CONSECUTIVE DAYS FROM OCTOBER 29, 2026, THROUGH OCTOBER 30, 2026, BETWEEN 4:00 P.M. AND 4:00 A.M. EACH DAY.'
+r = C.each_day(A, et(2026, 10, 29, 8))
+check('hours that repeat each night', r and (when(C.iso(r[0])), when(C.iso(r[1])), r[2]) == ('Oct 26 4:00 PM', 'Oct 29 4:00 AM', ['16:00', '04:00']), r)
+check('a second night after the message runs out is not confirmed (BNM 0542-26)', C.each_day(B, et(2026, 10, 30, 8)) is None and C.each_day(B, et(2026, 10, 31, 8)) is not None)
+check('hours of the day that repeat', C.each_day('FROM MAY 3, 2027 THROUGH MAY 5, 2027, FROM 8:00 AM UNTIL 4:00 PM EACH DAY')[1] == et(2027, 5, 5, 16))
+for name, words in [('a number of days that does not fit', A.replace('THREE', 'FIVE')), ('an end that is not the end of a night', A.replace('AT 4:00 A.M. ON', 'AT 9:00 A.M. ON')), ('two sets of hours', A + ' ALSO FROM 1:00 P.M. UNTIL 2:00 P.M. EACH DAY')]:
+    check('repeated hours are not guessed: ' + name, C.each_day(words) is None, C.each_day(words))
+s, e, d = r
+check('in force at night, not at noon', C.in_hours(et(2026, 10, 27, 23), s, e, d) and C.in_hours(et(2026, 10, 27, 3), s, e, d) and not C.in_hours(et(2026, 10, 27, 12), s, e, d) and not C.in_hours(et(2026, 10, 29, 5), s, e, d))
+
 print('\nall checks passed' if not FAILS else f'\n{len(FAILS)} failed')
 sys.exit(1 if FAILS else 0)

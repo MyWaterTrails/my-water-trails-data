@@ -14,12 +14,12 @@ import json, pathlib, re, sys
 from datetime import date, timedelta
 
 KEEP_DAYS = 400
-FIELDS = ("id", "kind", "number", "title", "type", "place", "area", "text", "aids", "issued", "starts", "ends", "message_ends", "no_entry", "checks", "time_confirmed", "points", "url")
+FIELDS = ("id", "kind", "number", "title", "type", "place", "area", "text", "aids", "issued", "starts", "ends", "message_ends", "no_entry", "checks", "time_confirmed", "points", "url", "bounds", "daily")
 CONTACT = re.compile(r"\S@\S|\(?\b\d{3}\)?[-. ]{1,2}\d{3}[-. ]\d{4}\b")
 
 
 def facts(n):
-    k = {f: n.get(f) for f in FIELDS}
+    k = {f: n.get(f) for f in FIELDS if f in n or f not in ("bounds", "daily")}
     if "maybe_name" in (n.get("checks") or []) or CONTACT.search(json.dumps(k, ensure_ascii=False).replace(str(k["url"]), "")):
         k.update(text="", title=k["type"], place="", aids=[], left_out=True)
     return k
